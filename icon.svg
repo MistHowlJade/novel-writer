@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#7c4a2d"/>
+  <rect x="96" y="72" width="320" height="368" rx="18" fill="#fffaf0"/>
+  <rect x="96" y="72" width="34" height="368" rx="17" fill="#a9713f"/>
+  <text x="282" y="300" font-family="serif" font-size="190" font-weight="700" fill="#7c4a2d" text-anchor="middle">墨</text>
+</svg>

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#7c4a2d">
+  <meta name="description" content="全平台写小说软件：书架、章节、设定卡、字数统计与 AI 助手，数据保存在本地浏览器。">
+  <title>墨间 · 写小说</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-theme="paper">
+  <header class="topbar">
+    <button class="icon-btn only-editor" id="btnBackShelf" title="返回书架" aria-label="返回书架">‹</button>
+    <div class="brand">
+      <span class="brand-mark">墨</span>
+      <div>
+        <strong>墨间</strong>
+        <small id="brandSub">全平台写小说</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost" id="btnSearch">搜索</button>
+      <button class="btn ghost" id="btnSettings">设置</button>
+      <button class="btn ghost only-editor" id="btnFocus">专注</button>
+      <button class="btn primary" id="btnNewNovel">＋ 新建作品</button>
+    </div>
+  </header>
+
+  <main id="shelfView" class="shelf-view">
+    <section class="hero">
+      <div>
+        <h1>你的书架</h1>
+        <p>手机、平板、电脑打开同一页面即可写作。稿件自动保存在当前浏览器，记得定期导出 JSON 备份。</p>
+      </div>
+      <div class="hero-stats" id="heroStats"></div>
+    </section>
+
+    <section class="toolbar card">
+      <input id="shelfSearch" type="search" placeholder="搜索书名、章节、设定…">
+      <div class="toolbar-actions">
+        <label class="btn ghost file-btn">导入 TXT<input id="importTxt" type="file" accept=".txt,text/plain" hidden></label>
+        <label class="btn ghost file-btn">恢复 JSON 备份<input id="importJson" type="file" accept=".json,application/json" hidden></label>
+        <button class="btn ghost" id="btnExportAll">导出全部备份</button>
+        <button class="btn ghost" id="btnSample">创建示例作品</button>
+      </div>
+    </section>
+
+    <section id="novelGrid" class="novel-grid"></section>
+    <section id="emptyShelf" class="empty card" hidden>
+      <div class="empty-mark">✎</div>
+      <h2>书架还是空的</h2>
+      <p>新建第一部作品，或导入已有 TXT 小说自动按章节切分。</p>
+      <div class="row center">
+        <button class="btn primary" id="btnEmptyNew">新建作品</button>
+        <button class="btn ghost" id="btnEmptySample">先看示例</button>
+      </div>
+    </section>
+  </main>
+
+  <main id="editorView" class="editor-view" hidden>
+    <aside class="chapter-panel card" id="chapterPanel">
+      <div class="panel-head">
+        <div>
+          <h2 id="novelTitleSide">作品</h2>
+          <small id="novelMetaSide"></small>
+        </div>
+        <button class="icon-btn" id="btnEditNovel" title="作品设置">⚙</button>
+      </div>
+      <div class="progress-wrap">
+        <div class="row between"><span>今日目标</span><span id="dailyProgressText">0 / 2000 字</span></div>
+        <div class="progress"><i id="dailyProgressBar"></i></div>
+      </div>
+      <button class="btn primary block" id="btnNewChapter">＋ 新建章节</button>
+      <nav id="chapterList" class="chapter-list"></nav>
+      <div class="export-box">
+        <h3>导出本书</h3>
+        <div class="row wrap">
+          <button class="btn small ghost" data-export="txt">TXT</button>
+          <button class="btn small ghost" data-export="md">Markdown</button>
+          <button class="btn small ghost" data-export="json">JSON 备份</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="writing card">
+      <div class="writing-head">
+        <button class="btn small ghost mobile-only" id="btnToggleChapters">章节</button>
+        <input id="chapterTitle" class="chapter-title" placeholder="章节标题">
+        <select id="chapterStatus" title="章节状态">
+          <option value="draft">草稿</option>
+          <option value="done">完成</option>
+        </select>
+        <button class="btn small ghost mobile-only" id="btnTogglePanel">工具</button>
+      </div>
+      <div class="writing-meta">
+        <span id="wordCount">0 字</span>
+        <span id="saveState">已保存</span>
+        <span class="spacer"></span>
+        <button class="link-btn" id="btnSnapshot">保存历史快照</button>
+        <button class="link-btn" id="btnFormat">整理段落</button>
+      </div>
+      <textarea id="editor" placeholder="从这里开始写……&#10;&#10;提示：右侧 AI 助手可续写、扩写、润色；未配置接口时也能复制提示词到任意 AI 工具使用。"></textarea>
+      <div class="writing-foot">
+        <button class="btn ghost" id="btnPrevChapter">上一章</button>
+        <button class="btn ghost" id="btnNextChapter">下一章</button>
+        <span class="spacer"></span>
+        <button class="btn primary" id="btnWriteNext">写下一章 →</button>
+      </div>
+    </section>
+
+    <aside class="tool-panel card" id="toolPanel">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="ai">AI 助手</button>
+        <button class="tab" data-tab="notes">设定卡</button>
+        <button class="tab" data-tab="history">历史</button>
+        <button class="tab" data-tab="stats">统计</button>
+      </div>
+
+      <section class="tab-page active" id="tab-ai">
+        <p class="hint" id="aiConfigHint"></p>
+        <label>模式
+          <select id="aiMode">
+            <option value="continue">续写</option>
+            <option value="expand">扩写选中/当前段落</option>
+            <option value="polish">润色</option>
+            <option value="outline">章节大纲</option>
+            <option value="naming">起名</option>
+            <option value="inspiration">灵感点子</option>
+          </select>
+        </label>
+        <label>补充要求（可选）
+          <textarea id="aiInstruction" rows="3" placeholder="例如：节奏加快，结尾留悬念；人物不要突然变性格。"></textarea>
+        </label>
+        <div class="row wrap">
+          <button class="btn primary" id="btnAiRun">生成</button>
+          <button class="btn ghost" id="btnAiCopyPrompt">复制提示词</button>
+          <button class="btn ghost" id="btnAiSettings">配置 AI</button>
+        </div>
+        <label>AI 结果
+          <textarea id="aiResult" rows="10" placeholder="生成结果会出现在这里，由你决定是否采用。"></textarea>
+        </label>
+        <div class="row wrap">
+          <button class="btn small ghost" id="btnAiInsertCursor">插入光标处</button>
+          <button class="btn small ghost" id="btnAiAppend">追加到章末</button>
+          <button class="btn small ghost" id="btnAiReplace">替换选中文字</button>
+          <button class="btn small ghost" id="btnAiCopyResult">复制结果</button>
+        </div>
+      </section>
+
+      <section class="tab-page" id="tab-notes">
+        <div class="row between">
+          <select id="noteFilter">
+            <option value="all">全部设定</option>
+            <option value="人物">人物</option>
+            <option value="世界观">世界观</option>
+            <option value="大纲">大纲</option>
+            <option value="灵感">灵感</option>
+          </select>
+          <button class="btn small primary" id="btnNewNote">＋ 新建</button>
+        </div>
+        <div id="noteList" class="note-list"></div>
+      </section>
+
+      <section class="tab-page" id="tab-history">
+        <p class="hint">快照保存在本地。恢复前会自动为当前正文再存一份快照，避免误覆盖。</p>
+        <button class="btn ghost block" id="btnSnapshot2">为本章保存快照</button>
+        <div id="snapshotList" class="snapshot-list"></div>
+      </section>
+
+      <section class="tab-page" id="tab-stats">
+        <div id="statsBox"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="modalBackdrop" class="modal-backdrop" hidden>
+    <div class="modal card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 id="modalTitle">对话框</h2>
+        <button class="icon-btn" id="modalClose" aria-label="关闭">×</button>
+      </div>
+      <div id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
