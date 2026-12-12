@@ -1,0 +1,8 @@
+{
+  "description": "墨间 · 全平台写小说软件（纯静态 PWA，无构建步骤）",
+  "name": "mojian-novel-writer",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\""
+  }
+}

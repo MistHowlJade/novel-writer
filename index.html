@@ -21,9 +21,10 @@
       </div>
     </div>
     <div class="top-actions">
+      <button class="btn ghost" id="btnQuickNote" title="灵感速记（Ctrl/⌘+Shift+N）">💡 速记</button>
       <button class="btn ghost" id="btnSearch">搜索</button>
       <button class="btn ghost" id="btnSettings">设置</button>
-      <button class="btn ghost only-editor" id="btnFocus">专注</button>
+      <button class="btn ghost only-editor" id="btnFocus" aria-pressed="false">专注</button>
       <button class="btn primary" id="btnNewNovel">＋ 新建作品</button>
     </div>
   </header>
@@ -37,12 +38,44 @@
       <div class="hero-stats" id="heroStats"></div>
     </section>
 
+    <section id="backupBanner" class="backup-banner card" hidden>
+      <span id="backupBannerText"></span>
+      <button class="btn small primary" id="btnBackupNow">导出全部备份</button>
+    </section>
+
     <section class="toolbar card">
-      <input id="shelfSearch" type="search" placeholder="搜索书名、章节、设定…">
+      <input id="shelfSearch" type="search" aria-label="搜索作品" placeholder="搜索书名、章节、设定…">
+      <label class="shelf-filter">状态
+        <select id="shelfStatusFilter" aria-label="按作品状态筛选">
+          <option value="all">全部</option>
+          <option value="构思中">构思中</option>
+          <option value="连载中">连载中</option>
+          <option value="已完结">已完结</option>
+          <option value="暂停">暂停</option>
+        </select>
+      </label>
+      <label class="shelf-filter">排序
+        <select id="shelfSort" aria-label="书架排序方式">
+          <option value="updated">最近更新</option>
+          <option value="created">创建时间</option>
+          <option value="words">字数</option>
+          <option value="title">书名</option>
+        </select>
+      </label>
       <div class="toolbar-actions">
-        <label class="btn ghost file-btn">导入 TXT<input id="importTxt" type="file" accept=".txt,text/plain" hidden></label>
-        <label class="btn ghost file-btn">恢复 JSON 备份<input id="importJson" type="file" accept=".json,application/json" hidden></label>
+        <div class="import-menu">
+          <button class="btn ghost" id="btnImportToggle" aria-haspopup="true" aria-expanded="false">导入 ▾</button>
+          <div class="import-menu-list card" id="importMenuList" hidden>
+            <label class="import-menu-item">导入 TXT（自动识别 UTF-8/UTF-16/GBK）<input id="importTxt" type="file" accept=".txt,text/plain" hidden></label>
+            <label class="import-menu-item">导入 Markdown<input id="importMd" type="file" accept=".md,.markdown,text/markdown" hidden></label>
+            <label class="import-menu-item">导入 HTML<input id="importHtml" type="file" accept=".html,.htm,text/html" hidden></label>
+            <label class="import-menu-item">导入 DOCX<input id="importDocx" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden></label>
+            <label class="import-menu-item">恢复 JSON 备份<input id="importJson" type="file" accept=".json,application/json" hidden></label>
+          </div>
+        </div>
         <button class="btn ghost" id="btnExportAll">导出全部备份</button>
+        <button class="btn ghost" id="btnSyncCenter" title="导出/导入同步包，或经 WebDAV 在多设备间同步（不含 API Key）">⇅ 同步中心</button>
+        <button class="btn ghost" id="btnInbox" title="灵感速记收件箱：全局碎片想法，不属于任何一本书，之后可归档成某本书的设定卡">📥 灵感收件箱 <span class="marker-badge inbox-badge" id="inboxBadge" hidden>0</span></button>
         <button class="btn ghost" id="btnSample">创建示例作品</button>
       </div>
     </section>
@@ -66,42 +99,114 @@
           <h2 id="novelTitleSide">作品</h2>
           <small id="novelMetaSide"></small>
         </div>
-        <button class="icon-btn" id="btnEditNovel" title="作品设置">⚙</button>
+        <button class="icon-btn" id="btnEditNovel" title="作品设置" aria-label="作品设置">⚙</button>
       </div>
       <div class="progress-wrap">
         <div class="row between"><span>今日目标</span><span id="dailyProgressText">0 / 2000 字</span></div>
         <div class="progress"><i id="dailyProgressBar"></i></div>
       </div>
       <button class="btn primary block" id="btnNewChapter">＋ 新建章节</button>
+      <button class="btn ghost block reader-entry" id="btnOpenReader" title="全屏阅读整本书（目录、进度、书签、搜索、朗读）">📖 阅读整书</button>
+      <button class="btn ghost block renumber-entry" id="btnRenumber" title="按阿拉伯/中文数字批量重排章节编号（回收站章与特殊章可跳过，应用前先预览）">🔢 章节编号</button>
+      <button class="btn ghost block" id="btnVolumes" title="分卷管理：新建/改名/删除/排序卷，快速分卷（每 N 章一卷），复制结构大纲；目录按卷折叠分组">📚 分卷</button>
+      <button class="btn ghost block" id="btnBatchToggle" aria-pressed="false" title="进入多选模式：勾选多章后批量标状态、移动、导出、合并或移入回收站（Shift 点击可连选）">☑ 批量操作</button>
+      <div id="batchBar" class="batch-bar" hidden></div>
       <nav id="chapterList" class="chapter-list"></nav>
+      <p class="hint outline-coverage-line" id="outlineCoverageLine"></p>
+      <button class="btn small ghost block trash-entry" id="btnTrash">🗑 回收站 (0)</button>
       <div class="export-box">
         <h3>导出本书</h3>
         <div class="row wrap">
           <button class="btn small ghost" data-export="txt">TXT</button>
           <button class="btn small ghost" data-export="md">Markdown</button>
+          <button class="btn small ghost" data-export="epub">EPUB</button>
+          <button class="btn small ghost" data-export="docx">DOCX</button>
           <button class="btn small ghost" data-export="json">JSON 备份</button>
+          <button class="btn small ghost" data-export-volume="txt" title="带卷标题导出 TXT（未分卷章排最前，回收站章不导出；无卷时按平铺导出）">带分卷 TXT</button>
+          <button class="btn small ghost" data-export-volume="md" title="带卷标题导出 Markdown（卷为二级标题、章为三级标题；无卷时按平铺导出）">带分卷 Markdown</button>
+          <button class="btn small ghost" id="btnPrintBook" title="新窗口打开排版稿，可打印或另存 PDF">打印 / PDF</button>
+          <button class="btn small ghost" id="btnShareCard" title="下载一张含今日字数与连续天数的分享卡 SVG">分享卡 SVG</button>
+        </div>
+        <div class="select-export">
+          <h4 class="select-export-head">选章导出（节选）</h4>
+          <label class="select-export-label">范围
+            <select id="selectExportPreset" aria-label="选章导出范围">
+              <option value="custom">自定义起止章</option>
+              <option value="first3">前三章（投稿试读）</option>
+              <option value="last10">最近十章</option>
+              <option value="done-only">仅已完成章</option>
+            </select>
+          </label>
+          <div class="select-export-range">
+            <label class="select-export-label">起始章
+              <select id="selectExportFrom" aria-label="选章导出起始章"></select>
+            </label>
+            <label class="select-export-label">结束章
+              <select id="selectExportTo" aria-label="选章导出结束章"></select>
+            </label>
+          </div>
+          <div class="select-export-range">
+            <label class="select-export-label">格式
+              <select id="selectExportFormat" aria-label="选章导出格式">
+                <option value="txt">TXT</option>
+                <option value="md">Markdown</option>
+              </select>
+            </label>
+            <label class="select-export-check"><input type="checkbox" id="selectExportIntro"> 带作品简介</label>
+          </div>
+          <button class="btn small primary block" id="btnSelectExport" title="按所选范围导出节选文件（回收站章不导出，带分卷标题行）">导出所选章节</button>
+          <p class="hint select-export-hint" id="selectExportHint" aria-live="polite"></p>
         </div>
       </div>
     </aside>
 
     <section class="writing card">
       <div class="writing-head">
-        <button class="btn small ghost mobile-only" id="btnToggleChapters">章节</button>
-        <input id="chapterTitle" class="chapter-title" placeholder="章节标题">
-        <select id="chapterStatus" title="章节状态">
+        <button class="btn small ghost mobile-only" id="btnToggleChapters" aria-label="打开或关闭章节目录" aria-expanded="false">章节</button>
+        <input id="chapterTitle" class="chapter-title" aria-label="章节标题" placeholder="章节标题">
+        <select id="chapterStatus" title="章节状态" aria-label="章节状态">
           <option value="draft">草稿</option>
           <option value="done">完成</option>
         </select>
-        <button class="btn small ghost mobile-only" id="btnTogglePanel">工具</button>
+        <button class="btn small ghost mobile-only" id="btnTogglePanel" aria-label="打开或关闭工具面板" aria-expanded="false">工具</button>
       </div>
       <div class="writing-meta">
         <span id="wordCount">0 字</span>
+        <span class="chapter-goal-progress" id="chapterGoalProgress" hidden title="本章字数目标完成进度"><span class="chapter-goal-bar"><i id="chapterGoalBar"></i></span></span>
         <span id="saveState">已保存</span>
         <span class="spacer"></span>
+        <button class="link-btn" id="btnUndo" disabled title="撤销（Ctrl/⌘+Z）">撤销</button>
+        <button class="link-btn" id="btnRedo" disabled title="重做（Ctrl/⌘+Shift+Z / Ctrl+Y）">重做</button>
+        <button class="link-btn" id="btnFindReplace" title="查找替换（Ctrl/⌘+F）">查找替换</button>
+        <button class="link-btn" id="btnBookSearch" title="全书搜索：多关键词/正则，搜正文、标题、章纲与设定卡（Ctrl/⌘+Shift+F）">全书搜索</button>
         <button class="link-btn" id="btnSnapshot">保存历史快照</button>
         <button class="link-btn" id="btnFormat">整理段落</button>
+        <button class="link-btn" id="btnFormatTools" title="标点/引号/空行/缩进一键排版，预览改动后确认（本章或全书）">一键排版</button>
+        <button class="link-btn" id="btnCleanChapter" title="删除广告水印行、HTML 标签等平台复制痕迹">清洗本章</button>
+        <button class="link-btn" id="btnSplitChapter" title="在光标处把本章拆成两章">拆分本章</button>
+        <button class="link-btn" id="btnMergeNext" title="把下一章合并进本章">合并下一章</button>
+        <button class="link-btn" id="btnMarkers" title="扫描全书 TODO/待补/待定等标记，点击跳章定位（回收站章不扫）">待补清单 <span class="marker-badge" id="markerBadge" hidden>0</span></button>
+        <button class="link-btn" id="btnTodos" title="修订待办：记录不写进正文的修订任务，可关联章节、设优先级，也可从正文标记导入">修订待办 <span class="marker-badge todo-badge" id="todoBadge" hidden>0</span></button>
+        <button class="link-btn" id="btnAnnotations" title="正文批注：选中正文写批注意见，点批注跳章并定位摘录；未解决数显示在徽标上">正文批注 <span class="marker-badge annotation-badge" id="annotationBadge" hidden>0</span></button>
+        <button class="link-btn" id="btnWorkbench" title="修订工作台：聚合未完成待办、未解决批注、正文标记、空章、过短章、目标未达、久未回收伏笔、缺章纲与缺摘要，按严重度排序，点击跳章处理">修订工作台 <span class="marker-badge workbench-badge" id="workbenchBadge" hidden>0</span></button>
+        <button class="link-btn" id="btnChapterGoal" title="设置本章字数目标与全书统一每章目标（本章目标优先；留空清除）">本章目标</button>
+        <button class="link-btn" id="btnChapterTemplates" title="章节模板库：8 套章节节拍骨架（开篇钩子/打斗/对话交锋等），可填主角/对手/地点后插入本章光标处">章节模板</button>
+        <button class="link-btn" id="btnQuoteCard" title="把选中文字（或手动输入）做成 1080×1350 金句卡片，可下载 SVG / PNG">金句卡片</button>
+        <button class="link-btn" id="btnSceneBoard" title="场景板：按分隔线（如单独一行的 ***）拆分本章场景，看每场字数、对话占比与出场人物，点击定位到该场；每场可上移/下移调序（调序前自动存历史快照）">场景板</button>
+        <button class="link-btn" id="btnRecap" title="前情提要：按章节摘要拼全书或最近 10/20 章梗概（缺摘要标注、可跳章补），可复制或导出 TXT；回收站章不计">前情提要</button>
       </div>
-      <textarea id="editor" placeholder="从这里开始写……&#10;&#10;提示：右侧 AI 助手可续写、扩写、润色；未配置接口时也能复制提示词到任意 AI 工具使用。"></textarea>
+      <div class="chapter-characters" id="chapterCharacters" aria-label="本章出场与提及的设定词条"></div>
+      <details class="chapter-meta" id="chapterMetaBox">
+        <summary>本章章纲 / 摘要（可选，AI 生成时自动参考）</summary>
+        <div class="chapter-meta-grid">
+          <label>章纲<textarea id="chapterOutline" rows="2" placeholder="本章要写什么：目标、冲突、转折、结尾钩子…"></textarea></label>
+          <label>摘要<textarea id="chapterSummary" rows="2" placeholder="本章写完后的一两句概括，方便 AI 与自己回看前情…"></textarea></label>
+        </div>
+      </details>
+      <div class="editor-wrap" id="editorWrap">
+        <div class="editor-mirror" id="editorMirror" aria-hidden="true" hidden><div class="editor-mirror-inner" id="editorMirrorInner"></div></div>
+        <textarea id="editor" aria-label="章节正文" placeholder="从这里开始写……&#10;&#10;提示：右侧 AI 助手可续写、扩写、润色；未配置接口时也能复制提示词到任意 AI 工具使用。"></textarea>
+      </div>
       <div class="writing-foot">
         <button class="btn ghost" id="btnPrevChapter">上一章</button>
         <button class="btn ghost" id="btnNextChapter">下一章</button>
@@ -112,22 +217,33 @@
 
     <aside class="tool-panel card" id="toolPanel">
       <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="ai">AI 助手</button>
-        <button class="tab" data-tab="notes">设定卡</button>
-        <button class="tab" data-tab="history">历史</button>
-        <button class="tab" data-tab="stats">统计</button>
+        <button class="tab active" data-tab="ai" role="tab" id="tabbtn-ai" aria-controls="tab-ai" aria-selected="true" tabindex="0">AI 助手</button>
+        <button class="tab" data-tab="chat" role="tab" id="tabbtn-chat" aria-controls="tab-chat" aria-selected="false" tabindex="-1">AI 对话</button>
+        <button class="tab" data-tab="notes" role="tab" id="tabbtn-notes" aria-controls="tab-notes" aria-selected="false" tabindex="-1">设定卡</button>
+        <button class="tab" data-tab="history" role="tab" id="tabbtn-history" aria-controls="tab-history" aria-selected="false" tabindex="-1">历史</button>
+        <button class="tab" data-tab="sprint" role="tab" id="tabbtn-sprint" aria-controls="tab-sprint" aria-selected="false" tabindex="-1">冲刺</button>
+        <button class="tab" data-tab="stats" role="tab" id="tabbtn-stats" aria-controls="tab-stats" aria-selected="false" tabindex="-1">统计</button>
+        <button class="tab" data-tab="insight" role="tab" id="tabbtn-insight" aria-controls="tab-insight" aria-selected="false" tabindex="-1">洞察</button>
       </div>
 
-      <section class="tab-page active" id="tab-ai">
+      <section class="tab-page active" id="tab-ai" role="tabpanel" aria-labelledby="tabbtn-ai">
         <p class="hint" id="aiConfigHint"></p>
         <label>模式
-          <select id="aiMode">
+          <select id="aiMode" aria-label="AI 模式">
             <option value="continue">续写</option>
             <option value="expand">扩写选中/当前段落</option>
             <option value="polish">润色</option>
             <option value="outline">章节大纲</option>
             <option value="naming">起名</option>
             <option value="inspiration">灵感点子</option>
+            <option value="consistency">查一致（全书）</option>
+            <option value="summary">全书摘要</option>
+            <option value="plot-hole">查剧情漏洞（全书）</option>
+            <option value="foreshadow">查伏笔（全书）</option>
+            <option value="outline-book">生成大纲（全书）</option>
+            <option value="outline-next">下一章大纲</option>
+            <option value="hook">章末钩子</option>
+            <option value="de-ai">去 AI 腔</option>
           </select>
         </label>
         <label>补充要求（可选）
@@ -137,6 +253,7 @@
           <button class="btn primary" id="btnAiRun">生成</button>
           <button class="btn ghost" id="btnAiCopyPrompt">复制提示词</button>
           <button class="btn ghost" id="btnAiSettings">配置 AI</button>
+          <span class="hint token-estimate" id="aiTokenEstimate" title="按中文粗估口径，不同模型分词不同，仅供参考"></span>
         </div>
         <label>AI 结果
           <textarea id="aiResult" rows="10" placeholder="生成结果会出现在这里，由你决定是否采用。"></textarea>
@@ -146,40 +263,517 @@
           <button class="btn small ghost" id="btnAiAppend">追加到章末</button>
           <button class="btn small ghost" id="btnAiReplace">替换选中文字</button>
           <button class="btn small ghost" id="btnAiCopyResult">复制结果</button>
+          <button class="btn small ghost" id="btnAiParseChapter" title="把 AI 结果解析为标题+正文，新建一章">解析为新章</button>
+        </div>
+
+        <h3 class="insight-head">AI 章节计划</h3>
+        <p class="hint">一次规划接下来的多章：设置章数、每章目标字数与剧情方向，用已配置的 AI 生成，或复制提示词到外部 AI 再把结果粘回来；解析预览里可勾选、改标题与章纲，确认后批量追加为带章纲与目标字数的草稿章（不覆盖现有章节），也可同时并入大纲设定卡。未配置 AI 接口时可用复制提示词 + 粘贴计划文本。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnChapterPlan" title="打开 AI 章节计划：生成或粘贴多章计划，预览确认后批量建章">🗂 章节计划</button>
+        </div>
+
+        <h3 class="insight-head">提示词模板</h3>
+        <p class="hint">选一个模板，填好变量后渲染，可填入上方「补充要求」再生成，或直接复制到任意 AI 工具。</p>
+        <label>模板
+          <select id="aiTemplateSelect" aria-label="提示词模板"></select>
+        </label>
+        <div id="aiTemplateVars" class="ai-template-vars"></div>
+        <p class="hint" id="aiTemplateMissing"></p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnAiTemplateFill">渲染并填入补充要求</button>
+          <button class="btn small ghost" id="btnAiTemplateCopy">复制渲染结果</button>
         </div>
       </section>
 
-      <section class="tab-page" id="tab-notes">
+      <section class="tab-page" id="tab-chat" role="tabpanel" aria-labelledby="tabbtn-chat">
+        <p class="hint" id="chatConfigHint"></p>
+        <p class="hint">与 AI 搭档按本书讨论剧情、人物与伏笔：系统提示词会自动带上作品简介、设定卡与最近章节（回收站章节不带入）。对话按书保存在本浏览器（本地只保留最近 50 条消息）。回复里以「人物：」「伏笔：」「设定：」等标记开头的条目，可一键存为设定卡。</p>
+        <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+        <p class="hint chat-stats" id="chatStats"></p>
+        <label>发给 AI 搭档
+          <textarea id="chatInput" rows="3" placeholder="例如：主角下一步该怎么破局？这个伏笔回收会不会太早？（Enter 发送，Shift+Enter 换行）"></textarea>
+        </label>
+        <div class="row wrap">
+          <button class="btn primary" id="btnChatSend">发送</button>
+          <button class="btn ghost" id="btnChatCopyPrompt">复制完整提示词</button>
+          <button class="btn ghost" id="btnChatSettings">配置 AI</button>
+          <button class="btn ghost danger" id="btnChatClear">清空对话</button>
+        </div>
+        <p class="hint">未配置 AI 接口时，发送只会把消息存入对话；点「复制完整提示词」可把系统提示词与全部历史粘贴到任意 AI 工具继续聊。</p>
+      </section>
+
+      <section class="tab-page" id="tab-notes" role="tabpanel" aria-labelledby="tabbtn-notes">
         <div class="row between">
-          <select id="noteFilter">
+          <select id="noteFilter" aria-label="设定卡类型筛选">
             <option value="all">全部设定</option>
             <option value="人物">人物</option>
             <option value="世界观">世界观</option>
             <option value="大纲">大纲</option>
             <option value="灵感">灵感</option>
+            <option value="伏笔">伏笔</option>
           </select>
           <button class="btn small primary" id="btnNewNote">＋ 新建</button>
+        </div>
+        <label class="note-template-label">按模板新建
+          <select id="noteTemplateSelect" aria-label="按模板新建设定卡">
+            <option value="">选择模板（人物小传 / 力量体系 / 伏笔登记…）</option>
+          </select>
+        </label>
+        <div class="row wrap settings-export-row">
+          <button class="btn small ghost" id="btnExportSettingsMd" title="把全部设定卡按类别分组导出为 Markdown 文件（书名-设定集.md）">导出设定集 Markdown</button>
+          <button class="btn small ghost" id="btnExportSettingsTxt" title="把全部设定卡按类别分组导出为纯文本文件（书名-设定集.txt）">导出设定集 TXT</button>
         </div>
         <div id="noteList" class="note-list"></div>
       </section>
 
-      <section class="tab-page" id="tab-history">
-        <p class="hint">快照保存在本地。恢复前会自动为当前正文再存一份快照，避免误覆盖。</p>
+      <section class="tab-page" id="tab-history" role="tabpanel" aria-labelledby="tabbtn-history">
+        <p class="hint">快照保存在本地。恢复前会自动为当前正文再存一份快照，避免误覆盖；「与当前对比」可逐段查看增删。</p>
         <button class="btn ghost block" id="btnSnapshot2">为本章保存快照</button>
         <div id="snapshotList" class="snapshot-list"></div>
       </section>
 
-      <section class="tab-page" id="tab-stats">
+      <section class="tab-page" id="tab-sprint" role="tabpanel" aria-labelledby="tabbtn-sprint">
+        <p class="hint">选一个时长，专注写完这一轮。计时期间切章节不影响统计，新增字数按全书计算。</p>
+        <div class="row wrap" id="sprintDurations" role="group" aria-label="冲刺时长">
+          <button class="btn small ghost" data-sprint-min="15">15 分钟</button>
+          <button class="btn small ghost" data-sprint-min="25">25 分钟</button>
+          <button class="btn small ghost" data-sprint-min="45">45 分钟</button>
+        </div>
+        <div class="sprint-clock" id="sprintClock">25:00</div>
+        <div class="progress sprint-progress"><i id="sprintBar"></i></div>
+        <div class="stats-grid">
+          <div class="stat-chip"><b id="sprintWords">0</b><span>本轮新增字数</span></div>
+          <div class="stat-chip"><b id="sprintState">未开始</b><span>状态</span></div>
+        </div>
+        <div class="row wrap">
+          <button class="btn primary" id="btnSprintToggle">开始冲刺</button>
+          <button class="btn ghost" id="btnSprintReset">重置</button>
+        </div>
+        <h3 class="insight-head">冲刺记录</h3>
+        <div id="sprintStatsBox"></div>
+      </section>
+
+      <section class="tab-page" id="tab-stats" role="tabpanel" aria-labelledby="tabbtn-stats">
         <div id="statsBox"></div>
+      </section>
+
+      <section class="tab-page" id="tab-insight" role="tabpanel" aria-labelledby="tabbtn-insight">
+        <div class="row between">
+          <p class="hint" style="margin:0">按当前正文自动分析，改稿后点刷新。</p>
+          <button class="btn small ghost" id="btnInsightRefresh">刷新</button>
+        </div>
+        <div class="row wrap" style="margin-top:10px">
+          <button class="btn small ghost" id="btnCleanChapterInsight">清洗本章</button>
+        </div>
+
+        <h3 class="insight-head">全书健康检查</h3>
+        <p class="hint">纯本地扫描（不联网、不调用 AI）：近似重复段落、疑似人名错字、久未出场人物、章节长短与节奏突变、章末钩子。回收站章节不扫描；只报告不改原文，点击问题跳到对应章。健康分为粗略参考。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnHealthCheck">扫描全书健康</button>
+        </div>
+        <div id="healthResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描全书健康」检查全部未删章节。</p></div>
+
+        <h3 class="insight-head">本地校对</h3>
+        <p class="hint">纯本地启发式检查（不联网、不调用 AI）：占位符/待补充标记、重复字词与段落、标点与引号配对、超长段落/句子、数字混用等。回收站章节不扫描；只报告问题，不修改原文，点击问题跳到对应章并选中定位。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnProofread">扫描全书校对</button>
+          <label class="proof-filter">按严重程度过滤
+            <select id="proofreadFilter" aria-label="按严重程度过滤校对问题">
+              <option value="all">全部</option>
+              <option value="high">仅高</option>
+              <option value="medium">仅中</option>
+              <option value="low">仅低</option>
+            </select>
+          </label>
+        </div>
+        <div id="proofreadResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描全书校对」检查全部未删章节。</p></div>
+
+        <h3 class="insight-head">用词检查</h3>
+        <p class="hint">与「本地校对」分工不同：校对查标点、重复字词等形式问题，用词检查查错别字与重复用词。纯本地扫描（不联网、不调用 AI）：内置常见错别字词典（查标题与正文）、2~4 字高频词组、口头禅密度与阅读时长；回收站章节不扫描。点击错别字跳到对应章并选中错词；一键修正前会弹窗确认处数，并先为受影响章节存历史快照，绝不静默改稿。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnWorduse">扫描全书</button>
+        </div>
+        <div id="worduseResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描全书」检查全部未删章节的用词。</p></div>
+
+        <h3 class="insight-head">叙事体检</h3>
+        <p class="hint">与「全书健康检查」「用词检查」分工不同：健康检查查重复段落、人物出场与节奏，用词检查查错别字与重复用词，叙事体检查叙事结构——视角是否漂移（剔除对话后按人称判定）、场景切分是否合理（分隔行识别）、章节标题编号是否规范（重复/跳号/倒序/缺号），以及开头钩子（对话/疑问/动作/回忆/景物/平铺六分类与慢热检出）、情绪曲线（六类情绪词典密度）与章纲落实（章纲要点关键词在正文中的命中）。纯本地启发式扫描（不联网、不调用 AI），回收站章节不扫描；只报告不改稿，结果仅供参考、请结合剧情人工判断，标题问题不提供自动修正，点击问题跳到对应章；批量重排章号可用目录下方的「🔢 章节编号」（预览确认后才应用）。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnNarrative">扫描全书</button>
+          <button class="btn small" id="btnStorycheck">扫描开头 / 情绪 / 章纲</button>
+        </div>
+        <div id="narrativeResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描全书」检查全部未删章节的视角、场景与标题。</p></div>
+        <div id="storycheckResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描开头 / 情绪 / 章纲」检查全部未删章节的开头钩子、情绪曲线与章纲落实（启发式估算，仅供参考）。</p></div>
+
+        <h3 class="insight-head">节奏曲线</h3>
+        <p class="hint">纯本地启发式估算（不联网、不调用 AI）：按每章的对话占比、感叹疑问密度、短句占比、冲突词密度与段落长度估算紧张度 0–100，分平缓 / 推进 / 紧张 / 高潮四档。回收站章节不扫描；只报告不改稿。柱子悬停看章名与分数，点击跳章；日常章对话多也可能被估高，请结合剧情人工判断。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnRhythm">扫描节奏</button>
+        </div>
+        <div id="rhythmResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描节奏」看全书逐章紧张度曲线。</p></div>
+
+        <h3 class="insight-head">人物出场矩阵与章节字数体检</h3>
+        <p class="hint">纯本地扫描（不联网、不调用 AI），一次扫描同时出两项结果，只报告不改稿，回收站章节不扫描。出场矩阵按人物设定卡（类型「人物」，标题「沈青/阿青」后段与卡内「别名：…」一行都归一计入主名）统计每人在正文中的提及：出场率、首现/最近章、缺席与同场搭档，并提醒久未出场与从未登场的人物；提及只数正文、不数章名，泛称或同名事物可能误计，请结合剧情判断。字数体检按去空白字数算中位数/平均与分布，标出空章、异常短/长章、连续短章与前后半书趋势。格子与柱子点击跳章，两项结果都可复制纯文本报告。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnCastScan">扫描出场与字数</button>
+        </div>
+        <div id="castResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描出场与字数」看人物出场矩阵与章节字数体检。</p></div>
+
+        <h3 class="insight-head">句段体检与章节衔接</h3>
+        <p class="hint">纯本地启发式扫描（不联网、不调用 AI），一次扫描同时出两项结果，只报告不改稿，回收站章节不扫描，结果仅供参考、请结合文风人工判断。句段体检看全书句长/段长分布与节奏问题：超长句（整句超过 80 字）、逗号连排（一句 6 个以上逗号）、超长段（超过 500 字）、连续短句与连续短段，点击问题跳到对应章并选中该处。注意与「本地校对」的长句提醒口径不同：校对报的是「连续 120 字以上没有任何标点停顿」的片段与超过 800 字的段落，这里按整句/整段长度算，所以同一处可能只在一边出现、也可能两边都出现，这不是重复报错。章节衔接逐对检查相邻章节（空章跳过）：下章开头与上章结尾大段重复、上章未收句、悬念后直接跳时间、章尾人物下章断档（按人物设定卡主名+别名判断）、连接词开头；衔接检查需要至少两章有正文。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnSentenceScan">扫描句段与衔接</button>
+          <label class="proof-filter">句段问题按类型筛选
+            <select id="sentenceIssueFilter" aria-label="按类型筛选句段问题">
+              <option value="all">全部</option>
+              <option value="long-sentence">超长句</option>
+              <option value="comma-run">逗号连排</option>
+              <option value="long-paragraph">超长段</option>
+              <option value="short-sentence-run">连续短句</option>
+              <option value="short-paragraph-run">连续短段</option>
+            </select>
+          </label>
+          <label class="sentence-check"><input type="checkbox" id="seamOnlyIssues"> 只看有问题的衔接</label>
+        </div>
+        <div id="sentenceResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描句段与衔接」看句长/段长分布、句段问题与逐对章节衔接。</p></div>
+
+        <h3 class="insight-head">地点势力登场</h3>
+        <p class="hint">纯本地扫描（不联网、不调用 AI），只报告不改稿，回收站章节不扫描。按世界观 / 地点 / 势力设定卡统计每个地点与势力在正文中的登场：主舞台（登场率最高者）、每处登场率 / 提及 / 首现 / 最近 / 缺席章数，久未登场（缺席 15 章以上）与设定未落地（从未在正文出现）名单，以及没有任何地点词条出现的无场景章节（点击跳章）。标题「青云宗/青云」后段与卡内「别名：…」一行都归一计入主名，提及只数正文、不数章名；地点卡标题请写地点名本身，泛称可能误计，请结合剧情判断。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnPlaceScan">扫描地点势力</button>
+        </div>
+        <div id="placeResults" aria-live="polite"><p class="hint">尚未扫描。点「扫描地点势力」看各地点 / 势力的登场情况。</p></div>
+
+        <h3 class="insight-head">设定落地核对</h3>
+        <p class="hint">纯本地扫描（不联网、不调用 AI），只报告不改稿，回收站章节不扫描。逐张核对人物 / 世界观 / 地点 / 势力设定卡是否已在正文落地：未落地词条（从未在正文出现）、空卡（只有名字没有内容）、词条冲突（同名卡 / 别名撞他人主名 / 同一别名归属多卡）。点击词条定位到对应设定卡；「复制术语表 / 导出术语表 TXT」生成已落地与未落地分段的术语表。别名口径与出场统计一致（标题后段与卡内「别名：…」一行归一计入主名，提及只数正文）。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnGlossaryScan">核对设定落地</button>
+        </div>
+        <div id="glossaryResults" aria-live="polite"><p class="hint">尚未核对。点「核对设定落地」检查全部人物 / 世界观类设定卡。</p></div>
+
+        <h3 class="insight-head">章节看板</h3>
+        <p class="hint">纯本地汇总（不联网、不调用 AI），只报告不改稿，回收站章节不计。草稿 / 已完成两列卡片看每章字数、目标进度、所属卷与空章 / 缺章纲标记，顶部是全书完成率与分卷进度，「接下来先写」按续写优先、空章、缺章纲推荐 1–3 章；点击卡片跳到该章编辑，「复制进度清单」生成可贴到备忘录的纯文本清单。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnChapterBoard">查看章节看板</button>
+        </div>
+        <div id="boardResults" aria-live="polite"><p class="hint">尚未生成。点「查看章节看板」汇总全部未删章节的进度。</p></div>
+
+        <h3 class="insight-head">全书词云</h3>
+        <p class="hint">纯本地统计（不联网、不调用 AI），只数未删章正文、不数章名。词条越大出现越多；带类型标记的是人物 / 世界观 / 地点 / 势力设定词条（别名提及归一计入主名，出现过就保留），其余为 2–4 字高频词组。点击词条看它在哪些章出现几次，点击章节跳转。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnWordCloud">生成词云</button>
+          <label class="proof-filter">词条数量
+            <select id="wordCloudLimit" aria-label="词云词条数量">
+              <option value="30">30 个</option>
+              <option value="60" selected>60 个</option>
+              <option value="100">100 个</option>
+            </select>
+          </label>
+        </div>
+        <div id="wordCloudResults" aria-live="polite"><p class="hint">尚未生成。点「生成词云」统计全书高频词组与设定词条。</p></div>
+
+        <h3 class="insight-head">数值账本</h3>
+        <p class="hint">纯本地抽取（不联网、不调用 AI），只报告不改稿，回收站章节不扫描。把正文里的年龄 / 境界 / 金额 / 距离 / 时间 / 人数 / 重量 / 百分比数值（中文数字与阿拉伯数字都认）按「类别 × 归属人物」记成账本：数值前后变化的组置顶列出变化序列，年龄 / 境界倒退（如十六岁变十五岁）标 ⚠ 可疑——回忆、伪装等情节可能误报，请人工核对。人物归属按人物设定卡主名 + 别名就近判定（标题「沈青/阿青」后段与卡内「别名：…」一行都归一计入主名），没匹配到人物的标「未归属」；点击条目跳到对应章并选中该数值核对，可按类别筛选、按关键词搜索，「复制账本」复制纯文本（筛选时复制筛选结果）。</p>
+        <div class="row wrap ledger-controls">
+          <button class="btn small primary" id="btnLedger">生成数值账本</button>
+          <label class="proof-filter">类别筛选
+            <select id="ledgerCategoryFilter" aria-label="按类别筛选数值账本">
+              <option value="all">全部</option>
+              <option value="年龄">年龄</option>
+              <option value="境界">境界</option>
+              <option value="金额">金额</option>
+              <option value="距离">距离</option>
+              <option value="时间">时间</option>
+              <option value="人数">人数</option>
+              <option value="重量">重量</option>
+              <option value="百分比">百分比</option>
+            </select>
+          </label>
+          <label class="ledger-search">关键词
+            <input id="ledgerKeyword" type="search" aria-label="搜索数值账本" placeholder="搜人物 / 数值 / 上下文 / 章名">
+          </label>
+        </div>
+        <div id="ledgerResults" aria-live="polite"><p class="hint">尚未生成。点「生成数值账本」抽取全书数值并按人物记账。</p></div>
+
+        <h3 class="insight-head">文风体检</h3>
+        <p class="hint">纯本地扫描（不联网、不调用 AI），只报告不改稿，回收站章节不扫描，结果仅供参考、请结合文风人工判断。三项可分别运行，也可一键全查：<b>写法一致</b>查英文专名大小写混用（如 iPhone / iphone）、同一单位中文数字与阿拉伯数字混用（如十六岁 / 16岁）、全角字母数字（如ＡＢＣ１２３），每组给出建议统一写法；<b>称谓体检</b>查师父/师傅、爸爸/父亲/爹等同一类人的称呼是否混用，并说明各称呼的语境差别（指不同身份的称呼不查）；<b>句式体检</b>看段首字分布与连续同首字段落、然后/于是等连接词密度、的/了/被/把虚词密度，超阈值标红（全书少于 500 字时样本太小，只展示密度不报超阈值）。点击章节可跳转核对；「复制体检报告」合并三项复制纯文本，尚未运行的子项会在复制时自动补跑后再合并。</p>
+        <div class="row wrap stylecheck-controls">
+          <button class="btn small primary" id="btnStylecheckAll">一键全查</button>
+          <button class="btn small" id="btnStylecheckConsistency">写法一致</button>
+          <button class="btn small" id="btnStylecheckAppellation">称谓体检</button>
+          <button class="btn small" id="btnStylecheckSentence">句式体检</button>
+          <button class="btn small ghost" id="btnCopyStylecheck">复制体检报告</button>
+        </div>
+        <div id="stylecheckResults" aria-live="polite"><p class="hint">尚未体检。点「一键全查」一次查完三项，或分别点「写法一致 / 称谓体检 / 句式体检」只查一项。</p></div>
+
+        <h3 class="insight-head">开局与稿费</h3>
+        <p class="hint">纯本地规则测算（不联网、不调用 AI），回收站章节不计。黄金三章体检只核对可量化的开局信号（书名 / 简介 / 开头钩子 / 主角出场 / 章末钩子 / 体量等），不评价文笔与剧情；错别字词典是你自己的对照表，与「用词检查」的内置词典互补；稿费测算按你填的单价与日更估算，不是平台结算承诺。切书自动重置结果，并加载该书保存的词典与稿费参数。</p>
+
+        <h4 class="proof-group-head">黄金三章体检</h4>
+        <p class="hint">按书名、简介与前三章（未删章节）逐项打分，满分 100：开头钩子、主角出场、对话时机、三章章末钩子、信息倾倒、冲突卖点与单章体量。带章节的项目可点击跳章核对；「复制报告」复制纯文本（尚未运行时会自动先体检）。</p>
+        <div class="row wrap golden-controls">
+          <button class="btn small primary" id="btnGoldenCheck">黄金三章体检</button>
+          <button class="btn small ghost" id="btnCopyGolden">复制报告</button>
+        </div>
+        <div id="goldenResults" aria-live="polite"><p class="hint">尚未体检。点「黄金三章体检」核对书名、简介与前三章的开局信号。</p></div>
+
+        <h4 class="proof-group-head">我的错别字词典</h4>
+        <p class="hint">每行一条「错形=正形」（也认 ＝ : ：分隔，# 开头为注释行），例如「因该=应该」。词典按书保存（随整书备份 / 同步包一起走，只存词典文本本身）；保存时会校验并列出格式错误与重复冲突。扫描只查正文（不查章名，回收站章不扫），正形出现处不会误报；「一键修复全书」前会弹窗确认替换处数，并为每个受影响章节存标注「错别字词典修复前」的历史快照，绝不静默改稿。扫描 / 修复前会自动保存当前词典文本。</p>
+        <label>错别字词典（每行一条，错形=正形）
+          <textarea id="typoDictInput" rows="5" placeholder="因该=应该&#10;以经=已经&#10;# 注释行以 # 开头"></textarea>
+        </label>
+        <div class="row wrap golden-controls">
+          <button class="btn small primary" id="btnTypoDictSave">保存词典</button>
+          <button class="btn small" id="btnTypoDictScan">扫描全书</button>
+          <button class="btn small" id="btnTypoDictFix">一键修复全书</button>
+        </div>
+        <div id="typoDictStatus" aria-live="polite"></div>
+        <div id="typoDictResults" aria-live="polite"><p class="hint">尚未扫描。填好词典后点「扫描全书」看每条错形在全书的命中次数与章节。</p></div>
+
+        <h4 class="proof-group-head">稿费与完结测算</h4>
+        <p class="hint">按当前字数（未删章节）与下方参数估算已挣稿费、完结总稿费、剩余天数与预计完结日期、月收入，以及达到月入目标所需日更。日更字数与目标总字数默认取作品的每日目标与目标总字数；点「测算稿费」会把参数按书保存（随整书备份 / 同步包一起走）。月收入按每月 30 天估算，全勤按整月发放估算，未考虑请假、分成比例变化与平台规则。</p>
+        <div class="golden-royalty-form">
+          <label>千字单价（元）<input id="royaltyPrice" type="number" min="0" step="0.1" inputmode="decimal" placeholder="例如 20"></label>
+          <label>日更字数<input id="royaltyDaily" type="number" min="0" step="100" inputmode="numeric" placeholder="例如 4000"></label>
+          <label>目标总字数<input id="royaltyTarget" type="number" min="0" step="10000" inputmode="numeric" placeholder="例如 1000000"></label>
+          <label>全勤月奖（元，可选）<input id="royaltyAttendance" type="number" min="0" step="10" inputmode="decimal" placeholder="例如 600"></label>
+          <label>月入目标（元，可选）<input id="royaltyGoal" type="number" min="0" step="100" inputmode="decimal" placeholder="例如 5000"></label>
+        </div>
+        <div class="row wrap golden-controls">
+          <button class="btn small primary" id="btnRoyaltyCalc">测算稿费</button>
+        </div>
+        <div id="royaltyResults" aria-live="polite"><p class="hint">尚未测算。填好千字单价与日更字数后点「测算稿费」。</p></div>
+
+        <h3 class="insight-head">本地起名</h3>
+        <p class="hint">纯本地生成（不联网、不调用 AI），每次点「换一批」换一组。点击结果复制；人名 / 地名 / 物品可存为设定卡，书名点击复制。顺口度为粗评，仅供参考。</p>
+        <label>起名类型
+          <select id="nameType" aria-label="起名类型">
+            <option value="person">人名</option>
+            <option value="place">地名</option>
+            <option value="item">物品</option>
+            <option value="book">书名</option>
+          </select>
+        </label>
+        <div id="namePersonOpts">
+          <div class="row wrap">
+            <label class="name-opt">性别
+              <select id="nameGender" aria-label="人名性别">
+                <option value="any">不限</option>
+                <option value="male">男</option>
+                <option value="female">女</option>
+              </select>
+            </label>
+            <label class="name-opt">风格
+              <select id="namePersonStyle" aria-label="人名风格">
+                <option value="modern">现代</option>
+                <option value="ancient">古风</option>
+                <option value="xianxia">仙侠</option>
+                <option value="wuxia">武侠</option>
+              </select>
+            </label>
+          </div>
+          <label>指定姓氏（可选，含复姓）
+            <input id="nameSurname" type="text" placeholder="例如：欧阳；留空随机">
+          </label>
+        </div>
+        <div id="namePlaceOpts" hidden>
+          <label>地名风格
+            <select id="namePlaceStyle" aria-label="地名风格">
+              <option value="any">不限</option>
+              <option value="modern">现代</option>
+              <option value="ancient">古风</option>
+              <option value="xianxia">仙侠</option>
+              <option value="wuxia">武侠</option>
+            </select>
+          </label>
+        </div>
+        <div id="nameItemOpts" hidden>
+          <label>物品类别
+            <select id="nameItemKind" aria-label="物品类别">
+              <option value="any">不限</option>
+              <option value="weapon">武器</option>
+              <option value="skill">功法</option>
+              <option value="pill">丹药</option>
+              <option value="treasure">法宝</option>
+            </select>
+          </label>
+        </div>
+        <div id="nameBookOpts" hidden>
+          <label>书名类型
+            <select id="nameBookGenre" aria-label="书名类型">
+              <option value="any">不限</option>
+              <option value="xianxia">仙侠</option>
+              <option value="wuxia">武侠</option>
+              <option value="urban">都市</option>
+              <option value="romance">言情</option>
+              <option value="scifi">科幻</option>
+              <option value="fantasy">玄幻</option>
+              <option value="history">历史</option>
+              <option value="mystery">悬疑</option>
+            </select>
+          </label>
+          <label>关键词（可选，空格 / 逗号分隔，每个书名至少带一个）
+            <input id="nameBookKeywords" type="text" placeholder="例如：剑 重生 系统">
+          </label>
+        </div>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnNameGenerate">换一批</button>
+        </div>
+        <div id="nameResults" aria-live="polite"><p class="hint">点「换一批」生成名字。</p></div>
+
+        <h3 class="insight-head">发布助手</h3>
+        <p class="hint">按当前章生成可粘贴到平台后台的文本。平台预设只是排版习惯近似（缩进 / 空行 / 作者的话标记），不是各平台官方规则，后台可能再自动排版。回收站章节不参与体检。</p>
+        <label>目标平台
+          <select id="publishPlatform" aria-label="目标平台">
+            <option value="generic">通用</option>
+            <option value="qidian">起点</option>
+            <option value="jinjiang">晋江</option>
+            <option value="fanqie">番茄</option>
+          </select>
+        </label>
+        <label>作者的话（可选，附在正文末尾）
+          <textarea id="publishAuthorNote" rows="3" placeholder="例如：今天两更，求收藏求追读～"></textarea>
+        </label>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnPublishCopy">一键复制发布文本</button>
+          <button class="btn small ghost" id="btnPublishRefresh">刷新预览</button>
+        </div>
+        <label>格式化预览（只读）
+          <textarea id="publishPreview" rows="10" readonly placeholder="当前章的发布文本会出现在这里。"></textarea>
+        </label>
+
+        <h4 class="outline-sub">长章拆分（每份约 2000 字）</h4>
+        <div id="publishSplit"></div>
+
+        <h4 class="outline-sub">发布体检</h4>
+        <div id="publishChecklist"></div>
+
+        <h4 class="outline-sub">更新节奏</h4>
+        <div id="publishSchedule"></div>
+
+        <h4 class="outline-sub">简介三版本</h4>
+        <p class="hint">按当前作品简介生成一句话 / 短版 / 完整版（另附首句钩子），可逐个复制到平台书页。</p>
+        <div id="publishIntro"></div>
+
+        <h3 class="insight-head">大纲</h3>
+        <p class="hint">对照类型为「大纲」的设定卡（每行「第X章 标题：摘要」）统计覆盖；回收站章节不计入。</p>
+        <div id="insightOutline"></div>
+
+        <h3 class="insight-head">人物出场</h3>
+        <div id="insightCharacters"></div>
+
+        <h3 class="insight-head">人物对话集</h3>
+        <p class="hint">按人物设定卡（类型为「人物」，标题写人名；卡内「别名：…」一行可登记别名/绰号）提取全书对话并归属说话人：对话占比、每位人物台词数/总字数/平均句长/最长台词，点击人物展开台词样本、点击样本跳章。归属为启发式（台词前后出现「人名+说/道/问…」），未识别的记为未归属；回收站章节不计入。</p>
+        <div id="insightDialogues"></div>
+
+        <h3 class="insight-head">人物关系图</h3>
+        <p class="hint">同一章共同出现记一次共现，线越粗共现越多；最多显示提及最多的 12 人。</p>
+        <div id="insightGraph"></div>
+
+        <h3 class="insight-head">人物卡完整度</h3>
+        <p class="hint">按姓名 / 年龄 / 身份 / 外貌 / 性格 / 目标 / 弱点 / 关系 / 口头禅 / 能力 / 背景 / 秘密 12 项检查每张人物卡（「（待填写）」等空骨架不算已填写），缺什么一目了然。</p>
+        <div id="insightCharacterSheets"></div>
+
+        <h3 class="insight-head">力量体系检查</h3>
+        <p class="hint">自动从世界观卡解析等级阶梯，扫描正文（回收站章不扫）里的人物境界提及，提示疑似越级 / 倒退 / 与人物卡不一致。等级词可能指他人、泛称或回忆，全部结果均需人工确认。</p>
+        <div id="insightPower"></div>
+
+        <h3 class="insight-head">地理关系图</h3>
+        <p class="hint">以世界观卡标题为地点节点，卡片内容提及其他地点则连一条有向边（箭头指向被提及的地点，线越粗提及越多）；势力 / 体系等世界观卡也会成为节点。最多画被提及最多的 16 个地点。</p>
+        <div id="insightGeography"></div>
+
+        <h3 class="insight-head">灵感抽卡</h3>
+        <p class="hint">纯本地抽卡（不联网、不调用 AI）：钩子 / 冲突 / 反转 / 秘密 / 金手指 / 开局困境六类各抽一张，可存为灵感设定卡。</p>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnInspirationDraw">🎴 灵感抽卡</button>
+        </div>
+        <div id="inspirationResults" aria-live="polite"><p class="hint">点「灵感抽卡」抽六张灵感卡。</p></div>
+
+        <h3 class="insight-head">故事时间线</h3>
+        <div id="insightTimeline"></div>
+
+        <h3 class="insight-head">伏笔候选</h3>
+        <p class="hint">按信号词提取、按关键词重叠判断回收，均为启发式估计，请人工确认。点击条目跳到对应章。</p>
+        <div id="insightForeshadow"></div>
+
+        <h3 class="insight-head">敏感词检测</h3>
+        <p class="hint">不内置词库：各平台规则不同且经常变动，请按目标平台最新规则自行填写词表（每行一词，也可用逗号/顿号分隔，# 开头为注释）。词表保存在本浏览器。</p>
+        <label>敏感词表
+          <textarea id="sensitiveWords" rows="5" placeholder="每行填写一个词，例如：&#10;示例词一&#10;示例词二"></textarea>
+        </label>
+        <div class="row wrap">
+          <button class="btn small primary" id="btnSensitiveChapter">检测本章</button>
+          <button class="btn small ghost" id="btnSensitiveBook">检测全书</button>
+        </div>
+        <div id="sensitiveResults"></div>
       </section>
     </aside>
   </main>
 
+  <div id="readerView" class="reader-view" hidden role="dialog" aria-modal="true" aria-label="整书阅读">
+    <header class="reader-head">
+      <button class="btn ghost small" id="btnReaderClose" aria-label="退出阅读">✕ 退出阅读</button>
+      <div class="reader-head-title">
+        <strong id="readerBookTitle">作品</strong>
+        <small id="readerChapterHead"></small>
+      </div>
+      <button class="btn ghost small" id="btnReaderToc" aria-expanded="false" aria-controls="readerToc">目录</button>
+    </header>
+    <div class="reader-controls">
+      <div class="reader-search">
+        <input id="readerSearchInput" type="search" aria-label="书内搜索" placeholder="书内搜索…">
+        <button class="btn small ghost" id="btnReaderSearch">搜索</button>
+      </div>
+      <div class="reader-font" role="group" aria-label="阅读字号">
+        <button class="btn small ghost" id="btnReaderFontDec" aria-label="减小字号">A−</button>
+        <span id="readerFontSize" aria-live="polite">19px</span>
+        <button class="btn small ghost" id="btnReaderFontInc" aria-label="增大字号">A＋</button>
+      </div>
+      <div class="reader-speech" role="group" aria-label="朗读">
+        <button class="btn small primary" id="btnReaderSpeak">🔊 朗读本章</button>
+        <button class="btn small ghost" id="btnReaderPause" disabled>暂停</button>
+        <button class="btn small ghost" id="btnReaderStop" disabled>停止</button>
+        <label class="reader-rate">语速
+          <select id="readerRate" aria-label="朗读语速">
+            <option value="0.8">0.8×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="reader-progress-wrap">
+      <div class="progress reader-progress"><i id="readerProgressBar"></i></div>
+      <span id="readerProgressText" aria-live="polite"></span>
+    </div>
+    <section id="readerBookmarkBanner" class="reader-bookmark-banner" hidden aria-live="polite"></section>
+    <section id="readerSearchResults" class="reader-search-results" hidden aria-live="polite"></section>
+    <aside id="readerToc" class="reader-toc" hidden aria-label="阅读目录">
+      <div class="row between">
+        <h2>目录</h2>
+        <button class="icon-btn" id="btnReaderTocClose" aria-label="关闭目录">×</button>
+      </div>
+      <nav id="readerTocList" class="reader-toc-list"></nav>
+    </aside>
+    <div id="readerScroll" class="reader-scroll">
+      <article class="reader-article">
+        <h2 id="readerChapterTitle"></h2>
+        <div id="readerBody" class="reader-body"></div>
+      </article>
+    </div>
+    <footer class="reader-foot">
+      <button class="btn ghost" id="btnReaderPrev">上一章</button>
+      <span id="readerChapterPos" aria-live="polite"></span>
+      <button class="btn ghost" id="btnReaderNext">下一章</button>
+    </footer>
+  </div>
+
   <div id="modalBackdrop" class="modal-backdrop" hidden>
-    <div class="modal card" role="dialog" aria-modal="true">
+    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-head">
         <h2 id="modalTitle">对话框</h2>
-        <button class="icon-btn" id="modalClose" aria-label="关闭">×</button>
+        <button class="icon-btn" id="modalClose" aria-label="关闭对话框">×</button>
       </div>
       <div id="modalBody"></div>
       <div class="modal-foot" id="modalFoot"></div>
@@ -188,6 +782,51 @@
 
   <div id="toast" class="toast" hidden></div>
 
+  <script src="core.js"></script>
+  <script src="docx.js"></script>
+  <script src="text-tools.js"></script>
+  <script src="story-tools.js"></script>
+  <script src="history-tools.js"></script>
+  <script src="planner-tools.js"></script>
+  <script src="print-tools.js"></script>
+  <script src="import-tools.js"></script>
+  <script src="outline-tools.js"></script>
+  <script src="ai-tools.js"></script>
+  <script src="proofread-tools.js"></script>
+  <script src="name-tools.js"></script>
+  <script src="publish-tools.js"></script>
+  <script src="cover-tools.js"></script>
+  <script src="reader-tools.js"></script>
+  <script src="chat-tools.js"></script>
+  <script src="world-tools.js"></script>
+  <script src="diff-tools.js"></script>
+  <script src="goal-tools.js"></script>
+  <script src="format-tools.js"></script>
+  <script src="sync-tools.js"></script>
+  <script src="health-tools.js"></script>
+  <script src="chapter-tools.js"></script>
+  <script src="data-tools.js"></script>
+  <script src="batch-tools.js"></script>
+  <script src="schedule-tools.js"></script>
+  <script src="volume-tools.js"></script>
+  <script src="report-tools.js"></script>
+  <script src="worduse-tools.js"></script>
+  <script src="todo-tools.js"></script>
+  <script src="narrative-tools.js"></script>
+  <script src="plan-tools.js"></script>
+  <script src="annotation-tools.js"></script>
+  <script src="rhythm-tools.js"></script>
+  <script src="search-tools.js"></script>
+  <script src="storycheck-tools.js"></script>
+  <script src="cast-tools.js"></script>
+  <script src="scene-tools.js"></script>
+  <script src="sentence-tools.js"></script>
+  <script src="workbench-tools.js"></script>
+  <script src="glossary-tools.js"></script>
+  <script src="board-tools.js"></script>
+  <script src="ledger-tools.js"></script>
+  <script src="stylecheck-tools.js"></script>
+  <script src="golden-tools.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
