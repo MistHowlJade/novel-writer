@@ -23,7 +23,7 @@ button{cursor:pointer}
 .brand strong{display:block;font-family:serif;font-size:20px;letter-spacing:.08em}
 .brand small,.hint,small{color:var(--muted)}
 .top-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
-.btn{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:8px 14px;font-weight:600}
+.btn{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:8px 14px;font-weight:600;white-space:nowrap}
 .btn:hover{border-color:var(--accent2)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .btn.ghost{background:transparent}
@@ -1114,4 +1114,61 @@ body[data-theme="night"] .golden-typo-issues,body[data-theme="ocean"] .golden-ty
 @media(max-width:720px){
   .golden-controls .btn{flex:1 1 auto}
   .golden-royalty-form{grid-template-columns:1fr}
+}
+
+/* 手机端与稳定性打磨（2026-12-19）：触摸目标 / iOS 缩放 / 安全区 / 防横向溢出。
+   放在文件末尾覆盖前面各批次规则；桌面端只受 tap-highlight 与溢出兜底影响。 */
+html{-webkit-text-size-adjust:100%}
+body{overflow-x:hidden}
+button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+img,svg,video{max-width:100%}
+.cover h2,.panel-head h2{overflow-wrap:anywhere}
+.brand strong{white-space:nowrap}
+@media(max-width:720px){
+  /* 输入框 >=16px 防 iOS Safari 聚焦自动缩放（勾选/单选/滑杆/取色除外） */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,textarea{font-size:16px}
+  #editor{font-size:max(var(--font-size),16px)}
+  .chapter-volume-select{font-size:16px;max-width:110px}
+  input[type="checkbox"],input[type="radio"]{width:20px;height:20px;flex:none}
+  /* 触摸目标 >=40px */
+  .btn{min-height:44px}
+  .btn.small{min-height:40px;padding:8px 12px}
+  .icon-btn{width:44px;height:44px;flex:none}
+  .mini-btn{min-width:40px;min-height:40px}
+  .link-btn{min-height:40px;padding:8px 6px}
+  .tab{min-height:44px}
+  .chapter-item{min-height:48px}
+  .import-menu-item{min-height:44px;display:flex;align-items:center}
+  .volume-head{min-height:44px}
+  /* 顶栏两行：品牌行 + 操作行横向滚动，不挤压不溢出 */
+  .topbar{flex-wrap:wrap;gap:8px;padding:8px 12px;padding-top:max(8px,env(safe-area-inset-top))}
+  .top-actions{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;justify-content:flex-start;padding-bottom:2px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .top-actions::-webkit-scrollbar{display:none}
+  .top-actions .btn{flex:none;white-space:nowrap}
+  .shelf-view{padding:18px 14px 48px}
+  .hero h1{font-size:34px}
+  .hero-stats{width:100%}
+  .hero-stats .stat-chip{flex:1 1 30%;min-width:0;padding:10px 12px}
+  .novel-grid{grid-template-columns:minmax(0,1fr)}
+  .toolbar{padding:12px}
+  /* 写作台：标题行可换行、长章名收缩截断 */
+  .writing-head{flex-wrap:wrap}
+  .chapter-title{flex:1 1 160px;min-width:0}
+  #chapterStatus{flex:none;max-width:42vw}
+  .writing-foot{flex-wrap:wrap}
+  .writing{min-height:calc(100dvh - 150px)}
+  #editor{min-height:50dvh}
+  /* 抽屉面板不超出屏幕、留安全区 */
+  .chapter-panel,.tool-panel{width:min(360px,calc(100vw - 20px));top:calc(10px + env(safe-area-inset-top));bottom:calc(10px + env(safe-area-inset-bottom));overscroll-behavior:contain}
+  .chapter-panel{left:10px}
+  .tool-panel{right:10px}
+  /* 弹窗贴合小屏 */
+  .modal-backdrop{padding:10px}
+  .modal{max-height:calc(100dvh - 20px);padding:16px;overscroll-behavior:contain}
+  .modal-foot .btn{flex:1 1 auto}
+  /* 表格横向滚动而非撑宽页面 */
+  .analysis-table,.insight-table,.serial-table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .toast{bottom:calc(18px + env(safe-area-inset-bottom))}
+  .reader-article{padding:24px 16px 48px}
 }

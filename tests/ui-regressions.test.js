@@ -130,7 +130,7 @@ test("设定卡增删改后刷新「本章提及」区（renderNotes 末尾调�
   assert.match(form, /closeModal\(\); renderNotes\(\);/);
 });
 
-test("离线缓存版本升至 v41", () => {
+test("离线缓存版本升至 v42", () => {
   const sw = fs.readFileSync(path.join(DIR, "sw.js"), "utf8");
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v41";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v42";/);
 });

@@ -351,12 +351,20 @@ function loadState() {
   }
 }
 let saveFailureNotified = false;
+let savePending = false; // 有防抖中的未落盘修改（切后台/关页时据此立即 flush）
+let quotaWarnedLevel = 0; // 0 未提醒 / 1 接近上限 / 2 非常接近（每会话每档只提醒一次）
+const QUOTA_WARN_CHARS = 3000000; // localStorage 常见配额约 5MB(UTF-16)，序列化超 300 万字符即预警
+const QUOTA_CRITICAL_CHARS = 4000000;
 function saveState(immediate = false) {
   $("#saveState") && ($("#saveState").textContent = "保存中…");
   clearTimeout(saveTimer);
+  savePending = true;
   const write = () => {
+    savePending = false;
+    let serialized = "";
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      serialized = JSON.stringify(state);
+      localStorage.setItem(STORAGE_KEY, serialized);
     } catch (err) {
       // 配额溢出/隐私模式：绝不抛错打断写作，也绝不假装已保存——
       // 状态栏明示失败 + 横幅提醒先导出备份/清理历史快照，只提醒一次防刷屏。
@@ -376,6 +384,15 @@ function saveState(immediate = false) {
       toast("自动保存已恢复");
     }
     const el = $("#saveState"); if (el) el.textContent = "已自动保存 " + new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    // 配额预警：保存成功但已接近上限时提前提醒备份/清理，别等保存失败才发现
+    const level = serialized.length >= QUOTA_CRITICAL_CHARS ? 2 : serialized.length >= QUOTA_WARN_CHARS ? 1 : 0;
+    if (level > quotaWarnedLevel) {
+      quotaWarnedLevel = level;
+      showAlertBanner("quotaWarnBanner",
+        level === 2
+          ? "⚠️ 本地存储已非常接近上限，继续写作可能保存失败。请立刻导出 JSON 备份，并到统计页「数据健康」清理历史快照或删除不需要的作品。"
+          : "⚠️ 本地存储已用掉大半（稿件与历史快照较多）。建议尽快导出 JSON 备份，并留意统计页「数据健康」的占用提示。");
+    }
     return true;
   };
   if (immediate) return write();
@@ -465,7 +482,17 @@ function activeChapter() {
   const live = liveChapters(n);
   return live.find(c => c.id === state.activeChapterId) || live[0] || null;
 }
-function novelWords(n) { return liveChapters(n).reduce((s, c) => s + wordCount(c.content), 0); }
+const chapterWordsCache = new WeakMap(); // chapter -> { content, words }，仅内存
+function chapterWords(chapter) {
+  if (!chapter || typeof chapter !== "object") return wordCount(chapter && chapter.content);
+  const content = chapter.content || "";
+  const hit = chapterWordsCache.get(chapter);
+  if (hit && hit.content === content) return hit.words;
+  const words = wordCount(content);
+  chapterWordsCache.set(chapter, { content, words });
+  return words;
+}
+function novelWords(n) { return liveChapters(n).reduce((s, c) => s + chapterWords(c), 0); }
 function applySettings() {
   document.body.dataset.theme = state.settings.theme;
   document.body.classList.toggle("indent", !!state.settings.indent);
@@ -3602,9 +3629,18 @@ function touchChapter() {
   if (summaryEl) chapter.summary = summaryEl.value;
   chapter.updatedAt = Date.now(); novel.updatedAt = Date.now(); novel.lastChapterId = chapter.id;
   updateWordCount(); syncChapterSidebar(novel, chapter); saveState();
-  if ($("#tab-stats").classList.contains("active")) renderStats();
+  if ($("#tab-stats").classList.contains("active")) scheduleStatsRender();
   updateSprintWords();
   scheduleWritingExtras();
+}
+
+let statsRenderTimer = null;
+function scheduleStatsRender() {
+  clearTimeout(statsRenderTimer);
+  statsRenderTimer = setTimeout(() => {
+    statsRenderTimer = null;
+    if ($("#tab-stats") && $("#tab-stats").classList.contains("active")) renderStats();
+  }, 600);
 }
 
 /* ---------- 撤销 / 重做 + 自动快照 ---------- */
@@ -10885,6 +10921,15 @@ $("#btnAiCopyResult").onclick = () => copyText($("#aiResult").value, "AI 结果�
 $("#btnAiInsertCursor").onclick = () => insertAiResult("cursor");
 $("#btnAiAppend").onclick = () => insertAiResult("append");
 $("#btnAiReplace").onclick = () => insertAiResult("replace");
+// 切后台/锁屏/关页前把防抖中的修改立即落盘（手机上最常见的丢稿场景）
+const flushPendingSave = () => {
+  if (!savePending) return;
+  try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ }
+  saveState(true);
+};
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPendingSave(); });
+window.addEventListener("pagehide", flushPendingSave);
+window.addEventListener("beforeunload", flushPendingSave);
 $("#modalClose").onclick = closeModal;
 $("#modalBackdrop").addEventListener("click", e => { if (e.target.id === "modalBackdrop") closeModal();});
 }
@@ -10917,5 +10962,25 @@ if (CORE_MODULE_READY) {
   showCoreLoadError();
 }
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
-navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.register("sw.js").then(reg => {
+    const promptUpdate = () => showAlertBanner("swUpdateBanner",
+      "✨ 墨间有新版本已下载好，刷新即可用上（稿件保存在本浏览器，刷新不丢）。",
+      { label: "立即刷新", onClick: () => { try { touchChapter(); } catch { /* 忽略 */ } saveState(true); location.reload(); } });
+    if (reg.waiting && navigator.serviceWorker.controller) promptUpdate();
+    reg.addEventListener("updatefound", () => {
+      const worker = reg.installing;
+      if (!worker) return;
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "installed" && navigator.serviceWorker.controller) promptUpdate();
+      });
+    });
+    // 长时间挂后台的 PWA 回到前台时主动查一次更新，避免一直停在旧版
+    let lastUpdateCheck = Date.now();
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && Date.now() - lastUpdateCheck > 3600000) {
+        lastUpdateCheck = Date.now();
+        reg.update().catch(() => {});
+      }
+    });
+  }).catch(() => {});
 }
