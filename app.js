@@ -283,6 +283,25 @@ function backupCorruptRaw(raw) {
   else if (info.truncated) console.warn("[墨间] 损坏数据过大，备份已截断为前 " + info.savedLength + " / " + raw.length + " 字符");
   return info;
 }
+// 作品数组清洗：同步/导入/旧版本可能写入 null、数字、chapters 非数组等畸形条目，
+// 不清洗会在 activeNovel/render 处抛错白屏、整架稿件打不开。只丢弃完全无法识别的
+// 条目，能保留的书尽量保留（补 id/标题、章节与设定卡强制为对象数组），不改其他字段。
+function sanitizeNovels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const isObj = v => v && typeof v === "object" && !Array.isArray(v);
+  return raw.filter(isObj).map(n => ({
+    ...n,
+    id: typeof n.id === "string" && n.id ? n.id : uid(),
+    title: typeof n.title === "string" && n.title ? n.title : "未命名作品",
+    chapters: Array.isArray(n.chapters) ? n.chapters.filter(isObj).map(c => ({
+      ...c,
+      id: typeof c.id === "string" && c.id ? c.id : uid(),
+      title: typeof c.title === "string" ? c.title : "",
+      content: typeof c.content === "string" ? c.content : ""
+    })) : [],
+    notes: Array.isArray(n.notes) ? n.notes.filter(isObj) : []
+  }));
+}
 function loadState() {
   let raw = null;
   try { raw = localStorage.getItem(STORAGE_KEY); }
@@ -312,7 +331,7 @@ function loadState() {
       ...base, ...parsed,
       settings,
       ai: { ...base.ai, ...(parsed.ai || {}) },
-      novels: Array.isArray(parsed.novels) ? parsed.novels : [],
+      novels: sanitizeNovels(parsed.novels),
       daily: parsed.daily || {},
       sprintSessions: Array.isArray(parsed.sprintSessions) ? parsed.sprintSessions.slice(-100) : [],
       // 对话按书存序列化字符串；只保留字符串值，损坏条目在读取时再校验丢弃
@@ -331,14 +350,37 @@ function loadState() {
     return defaultState();
   }
 }
+let saveFailureNotified = false;
 function saveState(immediate = false) {
   $("#saveState") && ($("#saveState").textContent = "保存中…");
   clearTimeout(saveTimer);
   const write = () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (err) {
+      // 配额溢出/隐私模式：绝不抛错打断写作，也绝不假装已保存——
+      // 状态栏明示失败 + 横幅提醒先导出备份/清理历史快照，只提醒一次防刷屏。
+      const el = $("#saveState"); if (el) el.textContent = "⚠️ 保存失败：本地空间不足";
+      if (!saveFailureNotified) {
+        saveFailureNotified = true;
+        showAlertBanner("saveFailureBanner",
+          "⚠️ 自动保存失败：浏览器本地存储空间不足或被拦截，最新修改还没有存下来。请立刻导出 JSON 备份，并到统计页「数据健康」清理历史快照或删除不需要的作品，腾出空间后继续写作会自动恢复保存。");
+        toast("保存失败：本地空间不足，请先导出备份");
+      }
+      return false;
+    }
+    if (saveFailureNotified) {
+      saveFailureNotified = false;
+      const banner = document.getElementById("saveFailureBanner");
+      if (banner) banner.remove();
+      toast("自动保存已恢复");
+    }
     const el = $("#saveState"); if (el) el.textContent = "已自动保存 " + new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    return true;
   };
-  if (immediate) write(); else saveTimer = setTimeout(write, 350);
+  if (immediate) return write();
+  saveTimer = setTimeout(write, 350);
+  return true;
 }
 function toast(msg) {
   const el = $("#toast"); el.textContent = msg; el.hidden = false;
@@ -3513,6 +3555,39 @@ function exportSelectedChapters() {
   toast(`已导出 ${result.chapterCount} 章 · ${Number(result.wordCount || 0).toLocaleString()} 字${emptyNote}`);
 }
 
+/* 输入保存时轻量同步左侧栏：当前章行标题/字数/状态、作品总字数、今日目标。
+   只改文本不重建目录，避免逐字输入时整页重渲染打断编辑（焦点/滚动/拖拽状态都保留）。 */
+function syncChapterSidebar(novel, chapter) {
+  if (!novel || !chapter) return;
+  const live = liveChapters(novel);
+  const meta = $("#novelMetaSide");
+  if (meta) meta.textContent = `${novel.genre || "未分类"} · ${live.length} 章 · ${novelWords(novel).toLocaleString()} 字`;
+  const today = state.daily[todayKey()] || 0, goal = novel.dailyGoal || 2000;
+  const dailyText = $("#dailyProgressText"), dailyBar = $("#dailyProgressBar");
+  if (dailyText) dailyText.textContent = `${today.toLocaleString()} / ${goal.toLocaleString()} 字`;
+  if (dailyBar) dailyBar.style.width = Math.min(100, goal ? today / goal * 100 : 0) + "%";
+  const rowBtn = $$("[data-chapter]").find(b => b.dataset && b.dataset.chapter === chapter.id);
+  if (!rowBtn) return; // 当前章所在卷折叠时目录里没有该行，展开时 renderEditor 会按最新数据重建
+  const titleEl = rowBtn.querySelector("b");
+  if (titleEl) titleEl.textContent = chapter.title || "未命名章节";
+  const wordsEl = rowBtn.querySelector("small");
+  if (wordsEl) wordsEl.textContent = `${wordCount(chapter.content).toLocaleString()} 字`;
+  const badgeEl = rowBtn.querySelector(".badge");
+  if (badgeEl) {
+    badgeEl.textContent = chapter.status === "done" ? "完成" : "草稿";
+    badgeEl.classList.toggle("done", chapter.status === "done");
+  }
+  // 分组目录下同步所在卷标题行的章数/字数（按该组实际渲染的章节行汇总）
+  const group = rowBtn.closest ? rowBtn.closest(".volume-group") : null;
+  if (group) {
+    const byId = new Map(live.map(c => [c.id, c]));
+    const groupChapters = $$("[data-chapter]", group).map(b => byId.get(b.dataset.chapter)).filter(Boolean);
+    const headSmall = group.querySelector(".volume-head small");
+    if (headSmall && groupChapters.length) {
+      headSmall.textContent = `${groupChapters.length} 章 · ${groupChapters.reduce((sum, c) => sum + wordCount(c.content), 0).toLocaleString()} 字`;
+    }
+  }
+}
 function touchChapter() {
   const novel = activeNovel(), chapter = activeChapter(); if (!novel || !chapter) return;
   const nowWords = wordCount($("#editor").value);
@@ -3526,7 +3601,7 @@ function touchChapter() {
   if (outlineEl) chapter.outline = outlineEl.value;
   if (summaryEl) chapter.summary = summaryEl.value;
   chapter.updatedAt = Date.now(); novel.updatedAt = Date.now(); novel.lastChapterId = chapter.id;
-  updateWordCount(); saveState();
+  updateWordCount(); syncChapterSidebar(novel, chapter); saveState();
   if ($("#tab-stats").classList.contains("active")) renderStats();
   updateSprintWords();
   scheduleWritingExtras();
@@ -3611,6 +3686,8 @@ function renderNotes() {
   $$("[data-del-note]").forEach(b => b.onclick = () => confirmModal("删除设定卡", "确定删除这张设定卡吗？", () => {
     novel.notes = novel.notes.filter(n => n.id !== b.dataset.delNote); saveState(true); renderNotes();
   }));
+  // 设定卡增删改后同步刷新「本章提及」区，避免新建设定卡后仍显示「还没有设定卡」
+  renderChapterCharacters();
 }
 function renderSnapshots() {
   const chapter = activeChapter(); if (!chapter) return;
@@ -4444,7 +4521,9 @@ const blob = data instanceof Blob
 : new Blob([data], { type: type || "text/plain;charset=utf-8" });
 const a = document.createElement("a");
 a.href = URL.createObjectURL(blob);
-a.download = filename; a.click();
+// 书名可能含 / \ : * ? " < > | 等非法文件名字符，统一清洗避免下载名被截断/改写
+a.download = String(filename || "download").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/[. ]+$/, "") || "download";
+a.click();
 setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function exportNovel(kind) {
@@ -4580,8 +4659,10 @@ toast(`DOCX 导入失败：${err && err.message ? err.message : "文件无法解
 async function importJsonFile(file) {
 try {
 const data = JSON.parse(await file.text());
-const novels = Array.isArray(data.novels)? data.novels: (Array.isArray(data)? data: null);
-if (!novels) throw new Error("格式不对");
+const novelsRaw = Array.isArray(data.novels)? data.novels: (Array.isArray(data)? data: null);
+// 过滤 null/数字等坏条目，避免恢复中途抛错导致只导入一半
+const novels = novelsRaw ? novelsRaw.filter(n => n && typeof n === "object" && !Array.isArray(n)) : null;
+if (!novels || !novels.length) throw new Error("格式不对");
 const backupInbox = Array.isArray(data.inbox)? data.inbox: [];
 confirmModal("恢复 JSON 备份", `备份里有 ${novels.length} 部作品${backupInbox.length? `与 ${backupInbox.length} 条灵感收件箱速记`: ""}。恢复会把它们加入书架（同名作品不会覆盖现有稿件${backupInbox.length? "，速记并入现有收件箱、同条不重复": ""}）。`, () => {
 novels.forEach(n => {
@@ -4589,12 +4670,12 @@ n.id = uid();
 // 章节 id 全部重生成（避免与现有稿件撞号），同时记录旧→新映射，
 // 供修订待办/正文批注的 chapterId 跟着指向恢复后的对应章；孤儿关联保留原值、仍按孤儿标注。
 const chapterIdMap = new Map();
-n.chapters = (n.chapters || []).map(c => {
+n.chapters = (Array.isArray(n.chapters) ? n.chapters : []).filter(c => c && typeof c === "object" && !Array.isArray(c)).map(c => {
   const newId = uid();
   if (c && c.id != null) chapterIdMap.set(String(c.id), newId);
   return { snapshots: [], status: "draft", ...c, id: newId };
 });
-n.notes = (n.notes || []).map(x => ({...x, id: uid()}));
+n.notes = (Array.isArray(n.notes) ? n.notes : []).filter(x => x && typeof x === "object" && !Array.isArray(x)).map(x => ({...x, id: uid()}));
 // 修订待办随备份恢复：todo id 重生成、chapterId 按上表映射，清洗走 normalizeTodos；坏数据丢弃。
 if (n.todos != null) {
   if (Array.isArray(n.todos)) {

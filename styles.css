@@ -9,6 +9,10 @@ body[data-theme="ocean"]{--bg:#0b1d2e;--surface:#122a3f;--surface2:#18344c;--tex
 body[data-theme="sakura"]{--bg:#fdf0f3;--surface:#fff8fa;--surface2:#fbe4eb;--text:#3d2430;--muted:#75505f;--border:#e8bccd;--accent:#a83255;--accent2:#c25376;--on-accent:#fff5f8;--editor-bg:#fffdfd}
 body[data-theme="ink"]{--bg:#000000;--surface:#0a0a0a;--surface2:#1c1c1c;--text:#ffffff;--muted:#e8e8e8;--border:#8a8a8a;--accent:#ffd700;--accent2:#ffe45e;--on-accent:#000000;--editor-bg:#000000}
 *{box-sizing:border-box}
+/* hidden 属性必须压过一切 display 规则（.modal-backdrop/.editor-view/.backup-banner/
+   .marker-badge 等的 display:grid/flex/inline-block 曾顶掉浏览器默认隐藏，
+   导致空弹窗关不掉、书架与写作台叠放）；JS 用 el.hidden=false 显示不受影响 */
+[hidden]{display:none!important}
 html,body{margin:0;min-height:100%}
 body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -139,9 +143,9 @@ body.focus .writing{min-height:100vh;border:0;box-shadow:none}
 }
 
 /* 第 2 批：洞察 / 清洗 / 敏感词 / 重复短语与可读性 */
-.tabs{display:flex;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-.tabs::-webkit-scrollbar{display:none}
-.tab{flex:1 0 auto;padding:8px 7px;font-size:13px}
+/* 标签栏换行排布：7 个页签在窄面板里全部可见可达，不再横向溢出把「统计/洞察」切到可视区外 */
+.tabs{display:flex;flex-wrap:wrap;overflow-x:visible}
+.tab{flex:1 1 auto;padding:8px 7px;font-size:13px;white-space:nowrap}
 .insight-head{margin:22px 0 8px;font-family:serif;font-size:17px}
 .insight-table th,.insight-table td{padding:6px 4px}
 .insight-table td:first-child{color:var(--text);font-weight:700;white-space:nowrap}
@@ -336,6 +340,8 @@ body.reader-open{overflow:hidden}
 
 /* 第 8 批：AI 对话 / 设定卡模板 / 世界观洞察 / 灵感抽卡 */
 .note-template-label{margin-top:10px}
+#noteFilter{flex:1;min-width:0}
+#btnNewNote{white-space:nowrap;flex:none}
 .chat-messages{display:flex;flex-direction:column;gap:10px;max-height:46vh;overflow:auto;padding:4px 2px;margin:8px 0}
 .chat-msg{display:flex;flex-direction:column;gap:3px;max-width:92%}
 .chat-user{align-self:flex-end;align-items:flex-end}

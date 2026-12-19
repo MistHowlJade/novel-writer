@@ -214,3 +214,19 @@
 - 独立版最终状态：sw v39，npm test 1175/1175 全过（协调者复跑确认），102 个文件共 3.4MB，推送清单已生成 ~/workspace/novel-writer-paths.bin。
 - 推送状态：仍待推送。收尾时尝试核对远端 head，GitHub 连接器调用多次导致 exec 会话中断，未能完成核对与推送；远端最后确认 head 为 88aa892（今晚早些时候核对，无分歧）。本地代码完整保留，待用户批准推送后即可一次性推上，Pages 随之更新。
 - 周限额用量：97%，按约定停止开发并汇报。
+
+## 2026-12-19 深度测试与修复
+- npm test 全量：修复前 1175/1175，修复后 1180/1180（新增 tests/app-smoke.test.js 5 项）。
+- 本地 HTTP：index.html 引用的 49 个资源 + sw.js/manifest 共 51 个全部 200；sw ASSETS 51 项与磁盘一致（仅 sw.js 本身不在缓存清单，属正常）。
+- DOM stub 核心路径 22/22：空书架启动、建示例、写章自动保存、刷新恢复、加章、XSS 转义、TXT/MD/EPUB/DOCX 导出（EPUB/DOCX 经 Python zipfile+XML 解析校验、DOCX 往返还原）、导入切章、坏文件、搜索、损坏恢复、50 万字统计、特殊书名、删最后一章/最后一本书。
+- 发现并修复：① 畸形 novels 条目启动白屏（sanitizeNovels）；② 配额溢出 saveState 抛错无感知（捕获+横幅+状态栏明示）；③ JSON 导入坏条目中途抛错只导入一半（过滤）；④ 导出文件名非法字符清洗。离线缓存升至 v40。
+- 静态审计：全部 JS node --check 通过；密钥模式扫描无命中；app.js 引用的 425 个 #id 在 index.html/动态模板中全部存在；CSS 大括号配平、移动端媒体查询齐全。
+- 未做：真实浏览器截图/点击（本机无浏览器二进制），待主 agent 用浏览器或托管版 inspect 补第一眼截图。
+- 推送状态：未推送，推送清单已备 ~/workspace/novel-writer-paths.bin，待主 agent 审批推送。
+
+## 2026-12-19 线上实测 P0 修复
+- 真实浏览器走用户路径发现阻断级 P0：`styles.css` 的 `.modal-backdrop`/`.editor-view` 等 `display` 规则顶掉浏览器默认 `[hidden]` 隐藏，打开首页弹关不掉的空对话框、书架与写作台叠放、删书后旧写作台仍可见。
+- 修复：样式表靠前加全局 `[hidden]{display:none!important}`；审计全部靠 `hidden` 切换的元素（弹窗/写作台/书架/备份横幅/空书架/批量条/徽标/镜像/起名选项/阅读层/导入菜单/文件输入/toast）均被覆盖，`el.hidden=false` 显示路径不受影响。
+- 同批轻微问题：① 输入保存时轻量同步左侧栏（当前章标题/字数/状态、作品总字数、所在卷字数、今日目标），不重建目录不打断输入；② 右侧标签栏改换行，7 页签全部可达；③ 设定卡「＋新建」`nowrap` 不竖排、筛选下拉可收缩；④ 设定卡增删改后刷新「本章提及」区。
+- 新增 `tests/ui-regressions.test.js` 8 项（全局 hidden 规则位置与审计、标签栏换行、新建按钮 nowrap、侧栏同步真实执行、提及区刷新、sw 版本）；`npm test` 全量 1188/1188 通过。离线缓存升至 v41。
+- 推送状态：未推送，推送清单已重新生成 ~/workspace/novel-writer-paths.bin，待主 agent 审批推送。
