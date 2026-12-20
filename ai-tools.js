@@ -15,6 +15,9 @@
  * parseAiChapter(text) AI 整章文本 -> {title, content}
  * styleFingerprint(text) 文风指标（句长/对话占比/修饰密度等）
  * buildStylePrompt(textOrFingerprint) 生成可附进提示词的中文文风描述段
+ * AI_PROVIDER_PRESETS 免费 AI 接口预置（只读，不含任何 API Key）
+ * classifyAiError({status, message}) 把接口错误翻成人话中文提示与建议
+ * buildAiTestRequest({baseUrl, model, apiKey}) 构造最小测试连接请求 {url, options}
  */
 (function (root, factory) {
   const api = factory();
@@ -826,6 +829,188 @@
     return prompt;
   }
 
+  /* ================================================================
+   * 6. 免费 AI 接口预置与连接测试（纯逻辑，不发请求、不存 Key）
+   *
+   * 预置只给「去哪申请、填什么地址和模型名」：baseUrl 均为各家
+   * OpenAI 兼容端点（界面按 baseUrl + "/chat/completions" 调用，
+   * 与 app.js 现有口径一致），model 为默认模型、models 为可选列表
+   * （model 恒等于 models[0]）。免费额度与绑卡情况变化很快，
+   * note 一律保守措辞并注明以官网为准；这里绝不预置任何真实
+   * API Key，Key 只能由用户自己申请后填入。
+   * ================================================================ */
+  const AI_PROVIDER_PRESETS = Object.freeze([
+    {
+      id: "zhipu-glm",
+      name: "智谱 GLM",
+      baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      model: "GLM-4.7-Flash",
+      models: ["GLM-4.7-Flash", "GLM-4-Flash"],
+      keyUrl: "https://open.bigmodel.cn/usercenter/apikeys",
+      note: "Flash 系列有免费额度，一般无需绑卡即可申请 Key；额度与可用模型以官网为准。",
+    },
+    {
+      id: "nvidia-nim",
+      name: "NVIDIA NIM",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      model: "meta/llama-3.3-70b-instruct",
+      models: ["meta/llama-3.3-70b-instruct"],
+      keyUrl: "https://build.nvidia.com/",
+      note: "注册后通常有免费试用额度，一般无需绑卡；额度与可用模型以官网为准。",
+    },
+    {
+      id: "google-gemini",
+      name: "Google Gemini",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      model: "gemini-2.5-flash",
+      models: ["gemini-2.5-flash"],
+      keyUrl: "https://aistudio.google.com/apikey",
+      note: "有免费层，一般无需绑卡；免费层限额与可用地区以官网为准。",
+    },
+    {
+      id: "groq",
+      name: "Groq",
+      baseUrl: "https://api.groq.com/openai/v1",
+      model: "llama-3.3-70b-versatile",
+      models: ["llama-3.3-70b-versatile"],
+      keyUrl: "https://console.groq.com/keys",
+      note: "有免费层，一般无需绑卡；速率与额度限制以官网为准。",
+    },
+    {
+      id: "openrouter-free",
+      name: "OpenRouter 免费模型",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "deepseek/deepseek-chat-v3-0324:free",
+      models: ["deepseek/deepseek-chat-v3-0324:free", "openrouter/free"],
+      keyUrl: "https://openrouter.ai/keys",
+      note: "带 :free 的模型可免费调用，一般无需绑卡，但有速率限制；可用免费模型以官网为准。",
+    },
+  ].map(function (p) {
+    return Object.freeze({
+      id: p.id, name: p.name, baseUrl: p.baseUrl,
+      model: p.model, models: Object.freeze(p.models.slice()),
+      keyUrl: p.keyUrl, note: p.note,
+    });
+  }));
+
+  // 错误原文里若混入疑似 Key（服务商回显、用户误粘等），展示前打码，
+  // 免得界面把 Key 原样贴出来。只打码不改变分类。
+  function redactSecrets(text) {
+    return toStr(text)
+      .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer ***")
+      .replace(/\b(?:sk|nvapi|gsk|AIza)[A-Za-z0-9._\-]{8,}/g, "***");
+  }
+
+  /**
+   * 把 AI 接口错误翻成人话。入参 {status, message}，也接受 Error
+   * 对象（读其 status/message/name）或纯字符串 message。
+   * @returns {{code:string, status:number|null, title:string,
+   *   message:string, suggestion:string, retryable:boolean, detail:string}}
+   * code 为 auth / rate_limit / not_found / bad_request / timeout /
+   * server / network / unknown；detail 为打码截断后的原始信息（可空）。
+   */
+  function classifyAiError(input) {
+    let status = null;
+    let rawMessage = "";
+    let errorName = "";
+    if (typeof input === "string") {
+      rawMessage = input;
+    } else if (input && typeof input === "object") {
+      const n = Number(input.status);
+      if (Number.isFinite(n) && n > 0) status = n;
+      rawMessage = toStr(input.message);
+      errorName = toStr(input.name);
+    }
+    const detail = redactSecrets(rawMessage).trim().slice(0, 200);
+    const lower = rawMessage.toLowerCase();
+
+    function result(code, title, message, suggestion, retryable) {
+      return { code, status, title, message, suggestion, retryable: !!retryable, detail };
+    }
+
+    // 无 HTTP 状态码时的网络层失败：fetch 抛 TypeError / Failed to fetch，
+    // 浏览器里也可能是服务商不支持跨域（CORS）——前端无法区分两者。
+    const looksNetwork = errorName === "TypeError" ||
+      /failed to fetch|fetch failed|networkerror|network request failed|load failed|cors|err_network|err_connection/.test(lower);
+    if (status == null && looksNetwork) {
+      return result("network", "连不上接口",
+        "请求没能发到服务商，可能是网络不通，或该服务商不支持浏览器跨域（CORS）。",
+        "先检查网络后重试；若一直如此，换一家预置服务商，或改用「复制提示词」到 AI 工具里生成。", true);
+    }
+    if (status === 401 || status === 403 ||
+      (status == null && /invalid api key|incorrect api key|unauthorized|authentication|api key.*(invalid|not valid)/.test(lower))) {
+      return result("auth", "Key 无效或无权限",
+        "服务商拒绝了这个 API Key（" + (status ? "HTTP " + status : "鉴权失败") + "），Key 可能填错、已过期，或账号没有该模型的权限。",
+        "到服务商官网核对 Key 是否完整复制、是否已开通对应模型；重新申请一个 Key 再填。", false);
+    }
+    if (status === 429 ||
+      (status == null && /rate limit|too many requests|insufficient_quota|quota|额度|限流/.test(lower))) {
+      return result("rate_limit", "触发限流或额度用完",
+        "请求太频繁，或免费额度已用完（" + (status ? "HTTP " + status : "额度/限流") + "）。",
+        "等一会儿再试，或到官网查看剩余额度；也可以换一家免费预置轮换使用。", true);
+    }
+    if (status === 404 ||
+      (status == null && /model.*(not found|does not exist)|no such model|模型.*不存在/.test(lower))) {
+      return result("not_found", "模型名或地址不对",
+        "服务商找不到这个模型或接口地址（" + (status ? "HTTP " + status : "模型不存在") + "），多半是模型名拼写或 Base URL 填错。",
+        "对照预置里的模型名逐字核对（大小写、斜杠、:free 后缀都要一致），Base URL 不要多加路径。", false);
+    }
+    if (status === 408 || (status == null && /timeout|timed out|超时/.test(lower))) {
+      return result("timeout", "请求超时",
+        "服务商迟迟没有返回，可能是它那边排队或网络太慢。",
+        "稍后重试；若反复超时，换一家预置服务商。", true);
+    }
+    if (status != null && status >= 500 && status <= 599) {
+      return result("server", "服务商故障",
+        "服务商那边出错了（HTTP " + status + "），不是你的配置问题。",
+        "等几分钟再试；持续故障就换一家预置服务商。", true);
+    }
+    if (status === 400 || status === 422) {
+      return result("bad_request", "请求被拒绝",
+        "服务商认为请求参数不对（HTTP " + status + "），常见于模型名与该接口不匹配，或内容超长。",
+        "核对模型名与 Base URL 是否属于同一家服务商；缩短输入后再试。", false);
+    }
+    return result("unknown", "接口调用失败",
+      status ? "接口返回了未预期的状态（HTTP " + status + "）。" : "接口调用失败，原因不明确。",
+      "核对 Base URL、模型名与 Key 后重试；仍失败可换一家免费预置，或用「复制提示词」手动生成。", false);
+  }
+
+  /**
+   * 构造最小测试连接请求，供界面 fetch(url, options) 验证配置。
+   * 只构造不发送；apiKey 只透传用户自己填的值进 Authorization 头，
+   * 未填时不带该头（可用来探活公开端点）。baseUrl 已以
+   * /chat/completions 结尾时不重复拼接。
+   * @returns {{url:string, options:{method:string, headers:object, body:string}}}
+   * baseUrl 或 model 为空时抛 Error（中文提示，界面可直接展示）。
+   */
+  function buildAiTestRequest(config) {
+    const cfg = config && typeof config === "object" ? config : {};
+    const baseUrl = toStr(cfg.baseUrl).trim().replace(/\/+$/, "");
+    const model = toStr(cfg.model).trim();
+    const apiKey = toStr(cfg.apiKey).trim();
+    if (!baseUrl) throw new Error("请先填写 Base URL。");
+    if (!model) throw new Error("请先填写模型名。");
+    const url = /\/chat\/completions$/i.test(baseUrl)
+      ? baseUrl
+      : baseUrl + "/chat/completions";
+    const headers = { "Content-Type": "application/json" };
+    if (apiKey) headers.Authorization = "Bearer " + apiKey;
+    return {
+      url,
+      options: {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "ping" }],
+          max_tokens: 8,
+          temperature: 0,
+          stream: false,
+        }),
+      },
+    };
+  }
+
   return {
     PROMPT_TEMPLATES,
     getPromptTemplate,
@@ -836,6 +1021,9 @@
     parseAiChapter,
     styleFingerprint,
     buildStylePrompt,
+    AI_PROVIDER_PRESETS,
+    classifyAiError,
+    buildAiTestRequest,
     TOKEN_ESTIMATE_NOTE,
     MESSAGE_OVERHEAD_TOKENS,
     SHORT_SENTENCE_MAX,

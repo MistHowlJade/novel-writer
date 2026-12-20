@@ -89,9 +89,11 @@
     <section id="emptyShelf" class="empty card" hidden>
       <div class="empty-mark">✎</div>
       <h2>书架还是空的</h2>
-      <p>新建第一部作品，或导入已有 TXT 小说自动按章节切分。</p>
-      <div class="row center">
+      <p>从这里开始：新建第一部作品，没想好写什么就让 AI 先构思方向，已有稿子可导入 TXT 自动按章节切分。</p>
+      <div class="row center wrap">
         <button class="btn primary" id="btnEmptyNew">新建作品</button>
+        <button class="btn ghost" id="btnEmptyAi">AI 构思一本书</button>
+        <button class="btn ghost" id="btnEmptyImport">导入已有小说</button>
         <button class="btn ghost" id="btnEmptySample">先看示例</button>
       </div>
     </section>
@@ -832,6 +834,7 @@
   <script src="ledger-tools.js"></script>
   <script src="stylecheck-tools.js"></script>
   <script src="golden-tools.js"></script>
+  <script src="onboarding-tools.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

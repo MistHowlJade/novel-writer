@@ -3,6 +3,9 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2026-12-20 三项升级（AI 免费预置 / WebDAV 协议实测 / 新手引导，sw v43）
+- 三项升级（2026-12-20，离线缓存升至 v43）：① AI 免费接口开箱用——设置里预置智谱 GLM（GLM-4.7-Flash/GLM-4-Flash）、NVIDIA NIM、Google Gemini、Groq、OpenRouter 免费模型，选预置自动填 Base URL+模型名，附「去申请免费 Key」链接与免费额度说明（以官网为准），用户只粘贴自己的免费 Key（只存本地浏览器，代码/仓库无任何真实 Key）；新增「测试连接」最小请求验证，错误人话化区分 Key 无效/限流/模型地址不对/服务商故障/网络或 CORS；未配置时 AI 面板改为三步引导。② 云同步实测——本地真实 WebDAV 协议往返测试（PUT/GET/HEAD/PROPFIND/MKCOL+Basic Auth+CORS）：首次上传、异设备下载恢复、双端改同一章冲突（keep-both/newer-wins 不静默覆盖）、错密码 401 不覆盖远端、服务器不可达、损坏包拒绝、200 章约 100 万字超大书架字节级完整；审计修复敏感键变体（authToken/secretKey 等）与 URL 内嵌凭据进同步包、脏包 checksum 未重算、__proto__ id、无 id 作品重复合并、filename 路径逃逸等；同步中心补坚果云免费版填法与覆盖/冲突说明。真实第三方服务器（坚果云等）无账号未测。③ 新手引导——首次空书架显示三步卡片（建书→写章自动保存→AI/设定卡在哪），可跳过/Esc 关、看过不再弹、设置可重看；空书架补「AI 构思一本书」「导入已有小说」按钮。新增 ai-presets/webdav-protocol/onboarding/integration-v43 测试。
+
 ## 2026-12-11 23:21 HKT 启动
 - 周限额已用 25%（2026-12-13 19:47 HKT 重置）。
 - 托管版 artifact（xie-xiao-shuo-ruan-jian）已发起大批次升级 edit。

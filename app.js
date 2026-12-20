@@ -31,7 +31,8 @@ const { buildPrintableHtml, buildShareCardData, renderShareCardSvg, estimateRead
 const { parseMarkdownNovel, parseHtmlNovel, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
 // 大纲工具（outline-tools.js）：覆盖率/每章目标/场景卡/大纲提示词；AI 工具（ai-tools.js）：模板/token 粗估/整章解析/文风
 const { outlineCoverage, chapterTargets, sceneCardsFromChapter, buildOutlinePrompt } = window.MojianOutlineTools || {};
-const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt } = window.MojianAiTools || {};
+const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest } = window.MojianAiTools || {};
+const { shouldShowOnboarding, ONBOARDING_STEPS, ONBOARDING_SEEN_KEY } = window.MojianOnboardingTools || {};
 // 本地校对（proofread-tools.js）：proofreadNovel(liveNovelView) 的 chapterIndex 为传入数组（即未删章）下标
 const { proofreadNovel, summarizeIssues } = window.MojianProofreadTools || {};
 // 本地起名（name-tools.js）与发布助手（publish-tools.js）：纯本地生成/排版，不联网
@@ -529,6 +530,32 @@ function exportAllBackup() {
   markBackedUp();
   toast("全部备份已导出（不含 API Key）");
 }
+/* ---------- 新手引导 ---------- */
+let onboardingForceShow = false;
+function markOnboardingSeen() { try { localStorage.setItem(ONBOARDING_SEEN_KEY || "mojian-onboarding-seen", String(Date.now())); } catch { /* 忽略 */ } }
+function dismissOnboarding() { onboardingForceShow = false; markOnboardingSeen(); const c = $("#onboardingCard"); if (c) c.hidden = true; }
+function showOnboarding(force) { onboardingForceShow = !!force; renderOnboarding(); const c = $("#onboardingCard"); if (c && !c.hidden) c.scrollIntoView({ block: "nearest" }); }
+function renderOnboarding() {
+  let card = $("#onboardingCard");
+  const seen = (() => { try { return localStorage.getItem(ONBOARDING_SEEN_KEY || "mojian-onboarding-seen"); } catch { return null; } })();
+  const show = onboardingForceShow || (shouldShowOnboarding ? shouldShowOnboarding({ novelCount: state.novels.length, seenFlag: seen }) : false);
+  if (!show) { if (card) card.hidden = true; return; }
+  if (!card) {
+    card = document.createElement("section");
+    card.id = "onboardingCard"; card.className = "onboarding-card card";
+    card.setAttribute("aria-label", "新手引导");
+    const empty = $("#emptyShelf");
+    if (empty && empty.parentNode) empty.parentNode.insertBefore(card, empty); else return;
+  }
+  const steps = ONBOARDING_STEPS || [];
+  card.hidden = false;
+  card.innerHTML = `<div class="onboarding-head"><h2 class="onboarding-title">三步开始写你的小说</h2><button type="button" class="onboarding-close" id="btnOnboardingClose" aria-label="跳过引导">✕</button></div>
+    <div class="onboarding-steps">${steps.map((st, i) => `<div class="onboarding-step"><span class="onboarding-step-num">${i + 1}</span><div><div class="onboarding-step-title">${esc(st.title)}</div><p class="onboarding-step-text">${esc(st.body)}</p></div></div>`).join("")}</div>
+    <div class="onboarding-actions"><button type="button" class="onboarding-btn primary" id="btnOnboardingStart">${esc(steps[0] ? steps[0].actionLabel : "新建第一本书")}</button><button type="button" class="onboarding-btn ghost" id="btnOnboardingSkip">跳过，我自己来</button></div>`;
+  $("#btnOnboardingClose").onclick = dismissOnboarding;
+  $("#btnOnboardingSkip").onclick = dismissOnboarding;
+  $("#btnOnboardingStart").onclick = () => { dismissOnboarding(); novelForm(); };
+}
 function renderShelf() {
   renderBackupBanner();
   const totalWords = state.novels.reduce((s, n) => s + novelWords(n), 0);
@@ -549,6 +576,7 @@ function renderShelf() {
     ...liveChapters(n).flatMap(c => [c.title, c.content]),
     ...(n.notes || []).flatMap(x => [x.title, x.content])].join("\n").toLowerCase().includes(q));
   $("#emptyShelf").hidden = state.novels.length !== 0;
+  renderOnboarding();
   $("#novelGrid").innerHTML = list.map(n => `
     <article class="novel-card card">
       ${coverHtml(n)}
@@ -4524,11 +4552,17 @@ function settingsForm() {
     <h3 style="margin-top:24px">多设备同步</h3>
     <p class="hint">导出/导入同步包文件，或经 WebDAV 在手机、平板、电脑间同步全部作品。同步包不含 API Key；WebDAV 密码只存本标签页 sessionStorage，绝不存 localStorage 明文。</p>
     <div class="row wrap"><button type="button" class="btn ghost" id="btnSettingsSync">⇅ 打开同步中心</button></div>
-    <h3 style="margin-top:24px">AI 接口（OpenAI 兼容）</h3>
-    <p class="hint">API Key 只保存在你当前浏览器的 localStorage，不会写进代码或仓库。换设备需重新填写。留空则使用“复制提示词”兜底。</p>
+    <h3 style="margin-top:24px">AI 接口（免费预置，开箱可用）</h3>
+    <p class="hint">三步启用免费 AI：①选一家免费服务商（自动填好地址和模型）②点「去申请免费 Key」注册并复制 Key ③粘贴到下方并点「测试连接」。API Key 只保存在你当前浏览器的 localStorage，不会写进代码或仓库；换设备需重新填写。也可以不用 AI，继续用「复制提示词」兜底。</p>
+    <label>免费服务商预置<select id="aiPreset"><option value="">自定义（手动填写）</option>${(AI_PROVIDER_PRESETS || []).map(pr => `<option value="${esc(pr.id)}">${esc(pr.name)} · ${esc(pr.model)}</option>`).join("")}</select></label>
+    <p class="hint" id="aiPresetNote">选一家预置会自动填 Base URL 与模型名，你只需粘贴自己的免费 Key。</p>
+    <div class="row wrap"><a class="btn ghost" id="aiKeyLink" href="#" target="_blank" rel="noopener" hidden>去申请免费 Key ↗</a><button type="button" class="btn ghost" id="btnAiTest">测试连接</button></div>
+    <p class="hint" id="aiTestStatus" aria-live="polite"></p>
     <label>Base URL<input id="aiBase" value="${esc(ai.baseUrl)}" placeholder="https://api.openai.com/v1"></label>
     <label>模型名<input id="aiModel" value="${esc(ai.model)}" placeholder="例如：gpt-4o-mini（以你的服务商为准）"></label>
-    <label>API Key<input id="aiKey" type="password" value="${esc(ai.apiKey)}" placeholder="sk-…" autocomplete="off"></label>`, [
+    <label>API Key<input id="aiKey" type="password" value="${esc(ai.apiKey)}" placeholder="粘贴你申请到的免费 Key" autocomplete="off"></label>
+    <h3 style="margin-top:24px">新手引导</h3>
+    <div class="row wrap"><button type="button" class="btn ghost" id="btnReviewOnboarding">重看新手引导</button></div>`, [
     { label: "取消", onClick: closeModal },
     { label: "保存设置", primary: true, onClick: () => {
       state.settings = { ...state.settings, theme: $("#sTheme").value, fontSize: Number($("#sFont").value), lineHeight: Number($("#sLine").value), indent: $("#sIndent").checked, swipeChapter: $("#sSwipeChapter").checked,
@@ -4544,6 +4578,34 @@ function settingsForm() {
     } }
   ]);
   const syncBtn = $("#btnSettingsSync"); if (syncBtn) syncBtn.onclick = openSyncModal;
+  const presetSel = $("#aiPreset");
+  if (presetSel) presetSel.onchange = () => {
+    const pr = (AI_PROVIDER_PRESETS || []).find(x => x.id === presetSel.value);
+    const note = $("#aiPresetNote"), link = $("#aiKeyLink");
+    if (!pr) { if (note) note.textContent = "自定义：手动填写 Base URL、模型名与 API Key。"; if (link) link.hidden = true; return; }
+    $("#aiBase").value = pr.baseUrl; $("#aiModel").value = pr.model;
+    if (note) note.textContent = pr.note + " 可选模型：" + (pr.models || [pr.model]).join("、") + "（模型名可改）。";
+    if (link) { link.href = pr.keyUrl; link.hidden = false; }
+    $("#aiKey").focus();
+  };
+  const testBtn = $("#btnAiTest");
+  if (testBtn) testBtn.onclick = async () => {
+    const status = $("#aiTestStatus");
+    const cfg = { baseUrl: $("#aiBase").value.trim(), model: $("#aiModel").value.trim(), apiKey: $("#aiKey").value.trim() };
+    if (!cfg.apiKey) { status.textContent = "请先粘贴 API Key 再测试（选预置后点「去申请免费 Key」）。"; return; }
+    testBtn.disabled = true; status.textContent = "正在测试连接…";
+    try {
+      const req = buildAiTestRequest(cfg);
+      const res = await fetch(req.url, req.options);
+      if (res.ok) status.textContent = "✅ 连接成功，模型可用。点「保存设置」后即可在 AI 助手里生成。";
+      else { const c = classifyAiError({ status: res.status, message: await res.text().catch(() => "") }); status.textContent = "❌ " + c.title + "：" + c.message + c.suggestion; }
+    } catch (err) {
+      const c = classifyAiError ? classifyAiError(err) : null;
+      status.textContent = "❌ " + (c ? c.title + "：" + c.message + c.suggestion : (err && err.message) || err);
+    } finally { testBtn.disabled = false; }
+  };
+  const reviewBtn = $("#btnReviewOnboarding");
+  if (reviewBtn) reviewBtn.onclick = () => { closeModal(); showOnboarding(true); };
   $("#sFont").oninput = e => $("#sFontVal").textContent = e.target.value + "px";
   $("#sLine").oninput = e => $("#sLineVal").textContent = e.target.value;
 }
@@ -5215,7 +5277,7 @@ function updateAiHint() {
 const el = $("#aiConfigHint"); if (!el) return;
 el.textContent = aiConfigured()
 ? `已配置模型 ${state.ai.model}。生成会参考本书简介与设定卡，结果由你决定是否采用。`
-: "尚未配置 AI 接口：点「配置 AI」填入 OpenAI 兼容服务的 Base URL、模型名和 API Key；也可以先点「复制提示词」，粘贴到任意 AI 工具使用。";
+: "尚未配置 AI：点「配置 AI」→ 选一家免费服务商预置（自动填地址和模型）→ 点「去申请免费 Key」复制 Key 粘贴回来 → 测试连接保存。也可以先点「复制提示词」粘贴到任意 AI 工具使用。";
 }
 /* 文风样本：本章（编辑器最新正文）优先，不足时向前取最近章节补齐（只取未删章，
    回收站不进 AI 上下文）；总字数 < STYLE_SAMPLE_MIN_WORDS 时返回空，不附文风要求。 */
@@ -9889,7 +9951,8 @@ function openSyncModal() {
     <div class="row wrap">
       <button type="button" class="btn primary" id="btnSyncApply" disabled>按所选策略合并导入</button>
     </div>
-    <h3 style="margin-top:20px">WebDAV 同步</h3>
+    <h3 style="margin-top:20px">WebDAV 同步（推荐免费：坚果云）</h3>
+    <p class="hint" style="line-height:1.7">没有服务器也能同步：注册坚果云免费版后，在其「账户信息 → 安全选项」里添加应用并生成应用密码；WebDAV 地址填 <code>https://dav.jianguoyun.com/dav/墨间/</code>（先在坚果云里建好「墨间」文件夹），用户名填坚果云账号邮箱，密码填应用密码（不是登录密码）。上传会把全部作品、收件箱与非敏感设置打包覆盖云端那一份同步文件；下载不会直接覆盖本机，而是先校验并判定新旧，由你选合并策略——两边都改过同一本书时会判定冲突并默认建议「保留两份」，不会静默丢稿。同步包与上传内容绝不含 API Key 和 WebDAV 密码；删除的作品不会经同步传播。免费版流量与跨域策略以坚果云官网为准，若浏览器拦截跨域，可改用上方同步包文件手动同步。</p>
     <label>WebDAV 地址（目录或 .json 文件地址）<input id="syncWebdavUrl" value="${esc(state.settings.webdavUrl || "")}" placeholder="https://dav.example.com/remote.php/dav/files/用户名/墨间/"></label>
     <label>用户名<input id="syncWebdavUsername" value="${esc(state.settings.webdavUsername || "")}" placeholder="WebDAV 用户名" autocomplete="username"></label>
     <label>密码<input id="syncWebdavPassword" type="password" value="${esc(getWebdavPassword())}" placeholder="WebDAV 密码或应用专用密码" autocomplete="current-password"></label>
@@ -10674,6 +10737,8 @@ $("#btnNewNovel").onclick = () => novelForm();
 $("#btnEmptyNew").onclick = () => novelForm();
 $("#btnSample").onclick = createSample;
 $("#btnEmptySample").onclick = createSample;
+const emptyAiBtn = $("#btnEmptyAi"); if (emptyAiBtn) emptyAiBtn.onclick = () => { if (aiConfigured()) { novelForm(); toast("建好书后在右侧「AI 助手」里生成大纲与下一章"); } else { settingsForm(); toast("先选一家免费服务商预置、粘贴免费 Key，AI 就能帮你构思"); } };
+const emptyImportBtn = $("#btnEmptyImport"); if (emptyImportBtn) emptyImportBtn.onclick = () => { const t = $("#btnImportToggle"); if (t) { t.click(); t.scrollIntoView({ block: "nearest" }); } };
 $("#btnSettings").onclick = settingsForm;
 $("#btnSearch").onclick = searchModal;
 $("#shelfSearch").oninput = renderShelf;
@@ -10690,7 +10755,7 @@ if (e.key === "Escape") { if (!$("#readerToc").hidden) setReaderTocOpen(false); 
 else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !/INPUT|SELECT|TEXTAREA/.test((e.target && e.target.tagName) || "")) { e.preventDefault(); stepReaderChapter(e.key === "ArrowRight" ? 1 : -1); }
 return;
 }
-if (e.key === "Escape") { document.body.classList.remove("focus", "show-chapters", "show-tools"); syncToggleExpanded(); closeModal();}
+if (e.key === "Escape") { document.body.classList.remove("focus", "show-chapters", "show-tools"); syncToggleExpanded(); closeModal(); const oc = $("#onboardingCard"); if (oc && !oc.hidden) dismissOnboarding(); }
 else if (mod && key === "s") { e.preventDefault(); touchChapter(); saveState(true); toast("已保存");}
 else if (mod && e.shiftKey && key === "n") { e.preventDefault(); if (!modalOpen) quickNoteModal();}
 else if (mod && e.shiftKey && key === "f") { e.preventDefault(); if (!modalOpen) searchModal();}

@@ -29,9 +29,12 @@
  * }
  *
  * 敏感字段剔除：组装与解析时都会递归删除键名疑似凭据的字段
- * （apiKey / password / token / secret / authorization 等，含 openaiApiKey 这类后缀），
- * 因此同步包里不会出现 ai.apiKey 的值。解析时若远端包里混入了这类字段，
- * 会先校验 checksum、再剔除并重算 checksum，返回的 payload 带 sanitizedSensitiveFields: true。
+ * （apiKey / password / token / secret / authorization 等，含 openaiApiKey、authToken、
+ * webdavPwd、secretKey 这类组合键名），settings.webdavUrl 与 ai.baseUrl 中内嵌的
+ * URL 凭据（user:pass@、?token=…）同样剔除，因此同步包里不会出现 ai.apiKey 或
+ * WebDAV 密码的值。解析时若远端包里混入了这类字段，会先校验 checksum、再剔除并
+ * 重算 checksum 与 meta 摘要，返回的 payload 带 sanitizedSensitiveFields: true。
+ * 注意：正文里作者自己写下的密钥文本属于稿件内容，不在剔除范围。
  *
  * 校验和说明：checksum 是对 data 的规范化 JSON（键排序后）做的 FNV-1a 32 位哈希，
  * 同步纯函数、零依赖。它只能检出传输损坏与随手篡改，不是加密、不能防伪造，
@@ -62,7 +65,10 @@
  *        config: { url, username?, path?, filename?, method? }
  *        不传 method 时返回 { put, get, url, auth, notes }；
  *        传 method: "PUT"|"GET" 时返回单个 { method, url, headers, body?, auth, notes }。
- *        Authorization 不出现在 headers 里，只在 auth 占位说明中描述，由调用方注入。
+ *        Authorization 不出现在 headers 里，只在 auth 占位说明中描述，由调用方注入；
+ *        url 中内嵌的凭据会被剔除并在 notes 里提示。payload 为同步包（对象或 JSON
+ *        字符串）时 body 先经 parseSyncPayload 校验+清洗并重算 checksum，校验不过抛
+ *        TypeError（拒绝上传坏包覆盖远端）；filename 只取最后一段，不能用 ../ 逃逸目录。
  *   fnv1a(text) / computeChecksum(data) / stableStringify(value) / stripSensitive(value)
  */
 (function (root, factory) {
@@ -93,10 +99,46 @@
       "token", "accesstoken", "refreshtoken", "idtoken", "bearertoken",
       "authorization", "auth", "credential", "credentials", "privatekey",
       "session", "cookie", "webdavpassword", "syncpassword",
+      "bearer", "accesskey", "appkey", "sessionid", "sessionkey",
+      "signingkey", "encryptionkey", "masterkey",
     ]);
     if (exact.has(norm)) return true;
-    // openaiApiKey / webdavPassword / appSecret 这类组合键名
-    return norm.endsWith("apikey") || norm.endsWith("password") || norm.endsWith("secret");
+    // openaiApiKey / webdavPassword / authToken / webdavPwd / secretKey 这类组合键名。
+    // 注意不做 includes("auth")/includes("token")：author（作者）、tokenCount（用量统计）
+    // 是正常业务字段，不能误伤；但 apikey/password/secret 出现在键名任何位置都按凭据处理。
+    return norm.includes("apikey") || norm.includes("password") || norm.includes("secret") ||
+      norm.endsWith("passwd") || norm.endsWith("pwd") || norm.endsWith("token") ||
+      norm.endsWith("credential") || norm.endsWith("credentials") ||
+      norm.endsWith("privatekey") || norm.endsWith("cookie");
+  }
+
+  // 安全赋值：__proto__ 必须成为自有属性，否则会被当作原型设置而丢失/污染继承链。
+  function setOwn(obj, key, value) {
+    if (key === "__proto__") {
+      Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+      obj[key] = value;
+    }
+  }
+
+  // 剔除 URL 中内嵌的凭据：userinfo（user:pass@）与敏感查询参数（?token=… 等）。
+  // 无关查询参数保留（个别 WebDAV 端点靠它路由）；无法解析的原样返回。
+  function scrubUrlCredentials(value) {
+    if (typeof value !== "string" || !/^https?:\/\//i.test(value.trim())) {
+      return { url: value, scrubbed: false };
+    }
+    let url;
+    try { url = new URL(value.trim()); } catch { return { url: value, scrubbed: false }; }
+    let scrubbed = false;
+    if (url.username || url.password) { url.username = ""; url.password = ""; scrubbed = true; }
+    for (const key of [...url.searchParams.keys()]) {
+      const norm = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (isSensitiveKey(key) || norm === "key" || norm === "sig" || norm === "signature") {
+        url.searchParams.delete(key);
+        scrubbed = true;
+      }
+    }
+    return { url: scrubbed ? url.toString() : value, scrubbed };
   }
 
   // 深拷贝；strip=true 时递归删除敏感键。函数/undefined 值丢弃（state 本就是 JSON 数据）。
@@ -108,7 +150,7 @@
         if (strip && isSensitiveKey(key)) continue;
         const v = value[key];
         if (v === undefined || typeof v === "function") continue;
-        out[key] = cloneValue(v, strip);
+        setOwn(out, key, cloneValue(v, strip));
       }
       return out;
     }
@@ -193,15 +235,18 @@
   function sanitizeSettings(settings) {
     const out = isPlainObject(settings) ? stripSensitive(settings) : {};
     for (const key of LOCAL_ONLY_SETTING_KEYS) delete out[key];
+    // webdavUrl 本身可同步（换设备免重填），但用户若把账号密码写进 URL
+    // （https://user:pass@host/… 或 ?token=…），凭据部分绝不能跟着上云。
+    if (typeof out.webdavUrl === "string") out.webdavUrl = scrubUrlCredentials(out.webdavUrl).url;
     return out;
   }
 
   function sanitizeAi(ai) {
     const out = {};
     if (!isPlainObject(ai)) return out;
-    if (typeof ai.baseUrl === "string") out.baseUrl = ai.baseUrl;
+    if (typeof ai.baseUrl === "string") out.baseUrl = scrubUrlCredentials(ai.baseUrl).url;
     if (typeof ai.model === "string") out.model = ai.model;
-    return out; // apiKey 等凭据永不进入同步包
+    return out; // apiKey 等凭据永不进入同步包，baseUrl 内嵌的凭据同样剔除
   }
 
   // 灵感收件箱清洗：只保留白名单字段 id/text/createdAt/tag（敏感字段口径不变，
@@ -267,7 +312,7 @@
     for (const novel of novels || []) {
       if (novel && novel.id != null && String(novel.id) !== "") {
         const ts = Number(novel.updatedAt);
-        map[String(novel.id)] = Number.isFinite(ts) ? ts : 0;
+        setOwn(map, String(novel.id), Number.isFinite(ts) ? ts : 0);
       }
     }
     return map;
@@ -360,7 +405,15 @@
     };
     const sanitized = stableStringify(cleanData) !== stableStringify(data);
     const payload = {
-      meta: { ...deepClone(meta), checksum: computeChecksum(cleanData) },
+      // 清洗可能改变作品集合（如剔除非对象条目），meta 摘要须按清洗后数据重算，
+      // 否则清洗过的包重新序列化后再解析会被自己的 meta 核对拒绝。
+      meta: {
+        ...deepClone(meta),
+        novelCount: cleanData.novels.length,
+        totalWords: roughTotalWords(cleanData.novels),
+        novelUpdatedAt: novelUpdatedAtMap(cleanData.novels),
+        checksum: computeChecksum(cleanData),
+      },
       data: cleanData,
     };
     if (sanitized) payload.sanitizedSensitiveFields = true;
@@ -371,6 +424,15 @@
    * 3. compareSync
    * ================================================================ */
 
+  function metaExportedAtMs(meta) {
+    // 注意 Number(null)===0：exportedAtMs 缺失/null 时应为 null（未知），不能读成纪元 0。
+    if (meta.exportedAtMs != null && Number.isFinite(Number(meta.exportedAtMs))) {
+      return Number(meta.exportedAtMs);
+    }
+    const parsed = Date.parse(meta.exportedAt || "");
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
   // 把 meta / 同步包 / parse 结果 / 本地 state 统一成可比较的摘要。
   function summarize(input) {
     if (!isPlainObject(input)) return null;
@@ -378,9 +440,7 @@
     if (isPlainObject(input.meta) && isPlainObject(input.data)) {
       return {
         checksum: typeof input.meta.checksum === "string" ? input.meta.checksum : computeChecksum(input.data),
-        exportedAtMs: Number.isFinite(Number(input.meta.exportedAtMs))
-          ? Number(input.meta.exportedAtMs)
-          : (Date.parse(input.meta.exportedAt || "") || null),
+        exportedAtMs: metaExportedAtMs(input.meta),
         novelUpdatedAt: isPlainObject(input.meta.novelUpdatedAt)
           ? { ...input.meta.novelUpdatedAt }
           : novelUpdatedAtMap(input.data.novels),
@@ -399,9 +459,7 @@
     if (isPlainObject(input.novelUpdatedAt) || typeof input.checksum === "string") { // 裸 meta
       return {
         checksum: typeof input.checksum === "string" ? input.checksum : null,
-        exportedAtMs: Number.isFinite(Number(input.exportedAtMs))
-          ? Number(input.exportedAtMs)
-          : (Date.parse(input.exportedAt || "") || null),
+        exportedAtMs: metaExportedAtMs(input),
         novelUpdatedAt: isPlainObject(input.novelUpdatedAt) ? { ...input.novelUpdatedAt } : {},
         deviceName: input.deviceName || null,
       };
@@ -542,6 +600,11 @@
 
     for (const remoteNovel of remoteNovels) {
       const id = remoteNovel.id != null && String(remoteNovel.id) !== "" ? String(remoteNovel.id) : null;
+      if (id === null && state.novels.some(n => stableStringify(n) === stableStringify(remoteNovel))) {
+        // 无 id 作品无法按 id 对齐：内容完全相同视为同一部，避免重复下载合并时无限复制
+        report.kept++;
+        continue;
+      }
       if (id === null || !localIndexById.has(id)) {
         // 远端独有：直接加入（无 id 的也保留原样加入）
         state.novels.push(deepClone(remoteNovel));
@@ -672,26 +735,55 @@
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new TypeError("webdavRequestPlan: 只支持 http/https 的 WebDAV 地址");
     }
-    const filename = (typeof config.filename === "string" && config.filename.trim())
-      ? config.filename.trim() : DEFAULT_FILENAME;
+    // filename 只取最后一段：它表示目录下的单个同步文件，
+    // 不允许用 ../ 或子路径逃逸到配置目录之外（PUT 写到别处）。
+    let filename = (typeof config.filename === "string" && config.filename.trim())
+      ? config.filename.trim().split(/[\\/]/).filter(Boolean).pop() : DEFAULT_FILENAME;
+    if (!filename || filename === "." || filename === "..") filename = DEFAULT_FILENAME;
     let path = typeof config.path === "string" && config.path.trim()
       ? config.path.trim()
       : url.pathname;
     // 路径规范化：折叠重复斜杠、去掉尾部斜杠；已指向 .json 文件则不再追加文件名
     path = ("/" + path.replace(/^\/+/, "")).replace(/\/{2,}/g, "/").replace(/\/+$/, "");
-    if (!/\.json$/i.test(path)) path = (path === "" ? "" : path) + "/" + filename.replace(/^\/+/, "");
+    if (!/\.json$/i.test(path)) path = (path === "" ? "" : path) + "/" + filename;
     // 逐段编码（中文/空格文件名），已编码的 %XX 不重复编码
     url.pathname = path.split("/").map(seg => {
       try { return encodeURIComponent(decodeURIComponent(seg)); }
       catch { return encodeURIComponent(seg); }
     }).join("/");
     url.hash = "";
-    return url;
+    // URL 内嵌凭据（user:pass@ / ?token=…）绝不进请求计划：认证只走 Authorization 头，
+    // 计划对象可能被日志/界面展示，内嵌密码会随之泄漏。
+    const scrubbed = scrubUrlCredentials(url.toString());
+    return { url: new URL(scrubbed.url), scrubbedCredentials: scrubbed.scrubbed };
+  }
+
+  // 组装 PUT body：同步包形状的 payload 先经 parseSyncPayload 校验+清洗
+  // （剔除混入的凭据并重算 checksum），保证上传到服务器的文件下载端一定能解析；
+  // 校验不过的同步包直接抛错，宁可不上传也不能覆盖远端好文件。
+  // 非同步包对象（如误传的原始 state）退化为剔除敏感字段后序列化，与旧行为一致。
+  function syncRequestBody(payload) {
+    let obj = payload;
+    if (typeof payload === "string") {
+      try { obj = JSON.parse(payload); }
+      catch {
+        throw new TypeError("webdavRequestPlan: payload 字符串不是合法 JSON，拒绝原样上传");
+      }
+    }
+    if (isPlainObject(obj) && isPlainObject(obj.meta) && isPlainObject(obj.data)) {
+      const parsed = parseSyncPayload(obj);
+      if (!parsed.ok) {
+        throw new TypeError("webdavRequestPlan: payload 不是可上传的同步包（" + parsed.error + "）");
+      }
+      const { meta, data } = parsed.payload;
+      return JSON.stringify({ meta, data });
+    }
+    return JSON.stringify(stripSensitive(obj));
   }
 
   function webdavRequestPlan(config, payload) {
     const cfg = isPlainObject(config) ? config : {};
-    const url = normalizeWebdavUrl(cfg);
+    const { url, scrubbedCredentials } = normalizeWebdavUrl(cfg);
     const username = typeof cfg.username === "string" ? cfg.username.trim() : "";
 
     const notes = [
@@ -699,6 +791,9 @@
       "密码不在本描述中，也不要把密码明文存进 localStorage 或同步文件；" +
         "发送前由调用方在内存中注入 Authorization 头（Basic base64(用户名:密码)）。",
     ];
+    if (scrubbedCredentials) {
+      notes.push("地址中内嵌的账号密码/令牌已被剔除：请把用户名填到用户名栏、密码只经 Authorization 头发送，不要写进地址。");
+    }
     if (url.protocol === "http:") {
       notes.push("当前是 http 明文地址，稿件与凭据会明文传输，强烈建议改用 https 的 WebDAV 服务。");
     }
@@ -712,11 +807,9 @@
       note: "占位说明：调用方发送前把真实密码拼入并注入该头；密码不要明文落盘。",
     } : null;
 
-    // body 组装前再剔一次敏感字段，防止调用方误传含 apiKey 的原始 state
+    // body 组装前校验+清洗，防止调用方误传含 apiKey 的同步包/state/JSON 字符串
     let body = null;
-    if (payload != null) {
-      body = typeof payload === "string" ? payload : JSON.stringify(stripSensitive(payload));
-    }
+    if (payload != null) body = syncRequestBody(payload);
 
     const put = {
       method: "PUT",
