@@ -392,7 +392,7 @@ const before = JSON.stringify(novel);
 const { text, fileName, format, report} = exportWithVolumes(novel);
 assertUnchanged(novel, before);
 assert.equal(format, "txt");
-assert.equal(fileName, "测试 书 名.txt");
+assert.equal(fileName, "测试 书 名-带分卷.txt");
 assert.deepEqual(
 [report.chapterCount, report.wordCount, report.volumeCount], [5, 19, 2]);
 assert.ok(!text.includes("废稿"), "回收站章不导出");
@@ -421,7 +421,7 @@ assert.equal(text, [
 test("exportWithVolumes：Markdown 用 #/##/###，includeUnassignedHeading 可加未分卷标题", () => {
 const { text, fileName, format} = exportWithVolumes(sampleNovel(), { format: "md"});
 assert.equal(format, "md");
-assert.equal(fileName, "测试 书 名.md");
+assert.equal(fileName, "测试 书 名-带分卷.md");
 assert.ok(text.startsWith("# 测试/书:名\n\n作者：作者甲\n"));
 assert.ok(text.includes("\n\n### 序章\n\n序 正文\n"));
 assert.ok(text.includes("\n\n## 第一卷 风起\n\n少年出山\n\n### 第1章 出发\n"));

@@ -8,6 +8,7 @@
  *   createUndoStack(options)  编辑器撤销/重做栈（typing 合并、limit 截断）
  *   diffSummary(before, after) 改动量摘要（供 UI 显示「+x / -y 字」）
  *   shouldAutoSnapshot(...)   自动快照策略（纯函数，调用方负责真正存快照）
+ *   normalizeEditorPosition(pos, contentLength) 每章光标/滚动位置规范化
  *
  * 计数口径（重要）：
  *   - diffSummary 按 Unicode 码点计数（Array.from 迭代），不是 UTF-16 单元：
@@ -356,10 +357,34 @@
     };
   }
 
+  /* ================================================================
+   * 4. 每章编辑位置（光标 / 滚动）规范化
+   * ================================================================
+   * 章节对象上的兼容新增字段 cursorPos（UTF-16 偏移，与 textarea
+   * selectionStart 同口径）与 scrollTop（像素）。旧数据/同步/导入可能
+   * 缺失或畸形：两者都无合法记录时返回 null（调用方保持章首旧行为）；
+   * 有记录则钳制——光标不超过当前正文长度（正文被同步改短时落文末），
+   * 滚动不为负。cursorPos=0 是合法记录（用户停在章首），与缺失不同。
+   */
+  function normalizeEditorPosition(pos, contentLength) {
+    if (!pos || typeof pos !== "object") return null;
+    const len = Math.max(0, Math.floor(numOr(contentLength, 0)));
+    const rawCursor = typeof pos.cursorPos === "number" ? pos.cursorPos : NaN;
+    const rawScroll = typeof pos.scrollTop === "number" ? pos.scrollTop : NaN;
+    const hasCursor = Number.isFinite(rawCursor) && rawCursor >= 0;
+    const hasScroll = Number.isFinite(rawScroll) && rawScroll >= 0;
+    if (!hasCursor && !hasScroll) return null;
+    return {
+      cursor: hasCursor ? Math.min(Math.floor(rawCursor), len) : 0,
+      scroll: hasScroll ? rawScroll : 0,
+    };
+  }
+
   return {
     createUndoStack,
     diffSummary,
     shouldAutoSnapshot,
+    normalizeEditorPosition,
     DEFAULTS: Object.freeze({
       limit: DEFAULT_LIMIT,
       mergeWindowMs: DEFAULT_MERGE_WINDOW_MS,

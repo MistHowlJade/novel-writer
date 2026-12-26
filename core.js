@@ -134,11 +134,26 @@
   }
 
   /* ---------- 整书导出文本 ---------- */
+  /*
+   * novelToText(novel, markdown?) -> string
+   * 平铺整书导出（投稿平台常用）：按书序逐章输出、不带卷名行（带卷名走
+   * volume-tools 的 exportWithVolumes，界面有「带分卷 TXT/Markdown」按钮）。
+   * 回收站章不导出、畸形章节项跳过不崩；无标题章补「第X章」（X 为原序号），
+   * 避免正文在导入/投稿时并入上一章。正常数据输出与旧版逐字一致。
+   */
   function novelToText(novel, markdown = false) {
     const n = novel || {};
     const chapters = Array.isArray(n.chapters) ? n.chapters : [];
     const head = markdown ? `# ${n.title || ""}\n\n${n.intro || ""}\n` : `${n.title || ""}\n\n${n.intro || ""}\n`;
-    return head + chapters.map(c => `\n${markdown ? "## " : ""}${c.title || ""}\n\n${c.content || ""}\n`).join("\n");
+    const blocks = [];
+    chapters.forEach((chapter, index) => {
+      if (!chapter || typeof chapter !== "object" || Array.isArray(chapter)) return;
+      if (chapter.trashed) return;
+      const title = (typeof chapter.title === "string" && chapter.title.trim())
+        ? chapter.title : `第${index + 1}章`;
+      blocks.push(`\n${markdown ? "## " : ""}${title}\n\n${chapter.content || ""}\n`);
+    });
+    return head + blocks.join("\n");
   }
 
   /* ---------- 文本分析 ---------- */

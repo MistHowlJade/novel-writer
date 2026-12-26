@@ -943,8 +943,8 @@
         "服务商拒绝了这个 API Key（" + (status ? "HTTP " + status : "鉴权失败") + "），Key 可能填错、已过期，或账号没有该模型的权限。",
         "到服务商官网核对 Key 是否完整复制、是否已开通对应模型；重新申请一个 Key 再填。", false);
     }
-    if (status === 429 ||
-      (status == null && /rate limit|too many requests|insufficient_quota|quota|额度|限流/.test(lower))) {
+    if (status === 429 || status === 402 ||
+      (status == null && /rate limit|too many requests|insufficient_quota|insufficient balance|quota|额度|限流|余额不足/.test(lower))) {
       return result("rate_limit", "触发限流或额度用完",
         "请求太频繁，或免费额度已用完（" + (status ? "HTTP " + status : "额度/限流") + "）。",
         "等一会儿再试，或到官网查看剩余额度；也可以换一家免费预置轮换使用。", true);
@@ -955,7 +955,8 @@
         "服务商找不到这个模型或接口地址（" + (status ? "HTTP " + status : "模型不存在") + "），多半是模型名拼写或 Base URL 填错。",
         "对照预置里的模型名逐字核对（大小写、斜杠、:free 后缀都要一致），Base URL 不要多加路径。", false);
     }
-    if (status === 408 || (status == null && /timeout|timed out|超时/.test(lower))) {
+    if (status === 408 || errorName === "AbortError" ||
+      (status == null && /timeout|timed out|超时/.test(lower))) {
       return result("timeout", "请求超时",
         "服务商迟迟没有返回，可能是它那边排队或网络太慢。",
         "稍后重试；若反复超时，换一家预置服务商。", true);
@@ -1011,6 +1012,65 @@
     };
   }
 
+  /* ================================================================
+   * 真实生成路径共用（AI 助手 / 章节计划 / AI 搭档三处同一口径，
+   * 与「测试连接」一致）：端点拼接、返回文本提取、错误人话化。
+   * ================================================================ */
+
+  // 生成请求超时：免费接口排队慢，但不能无限挂起让按钮永远「生成中」。
+  const AI_REQUEST_TIMEOUT_MS = 180000;
+
+  /** Base URL -> chat completions 端点。用户粘贴完整端点时不重复拼接。 */
+  function aiChatUrl(baseUrl) {
+    const base = toStr(baseUrl).trim().replace(/\/+$/, "");
+    if (!base) return "";
+    return /\/chat\/completions$/i.test(base) ? base : base + "/chat/completions";
+  }
+
+  /**
+   * 从 OpenAI 兼容响应里提取正文。
+   * content 可能是字符串，也可能是多段 parts 数组（只拼文本段）；
+   * 思考型模型可能只回 reasoning_content——那是思考过程不是正文，
+   * 以 reasoningOnly 明示，绝不冒充正文让用户插进稿子。
+   * finish_reason=length 表示输出被长度上限截断（truncated）。
+   * @returns {{text:string, finishReason:string, truncated:boolean, reasoningOnly:boolean}}
+   */
+  function extractAiText(data) {
+    const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+    const message = choice && choice.message && typeof choice.message === "object"
+      ? choice.message : {};
+    let text = "";
+    if (typeof message.content === "string") {
+      text = message.content;
+    } else if (Array.isArray(message.content)) {
+      text = message.content.map(function (part) {
+        if (typeof part === "string") return part;
+        if (part && typeof part.text === "string" &&
+          (part.type == null || part.type === "text" || part.type === "output_text")) {
+          return part.text;
+        }
+        return "";
+      }).join("");
+    }
+    text = text.trim();
+    const reasoning = toStr(message.reasoning_content || message.reasoning).trim();
+    const finishReason = toStr(choice && choice.finish_reason);
+    return {
+      text,
+      finishReason,
+      truncated: finishReason === "length",
+      reasoningOnly: !text && !!reasoning,
+    };
+  }
+
+  /** 把接口错误格式化成一句人话（标题+说明+建议），原文打码附后。 */
+  function formatAiError(input) {
+    const c = classifyAiError(input);
+    let s = c.title + "：" + c.message + c.suggestion;
+    if (c.detail) s += "（接口原文：" + c.detail + "）";
+    return s;
+  }
+
   return {
     PROMPT_TEMPLATES,
     getPromptTemplate,
@@ -1024,6 +1084,10 @@
     AI_PROVIDER_PRESETS,
     classifyAiError,
     buildAiTestRequest,
+    aiChatUrl,
+    extractAiText,
+    formatAiError,
+    AI_REQUEST_TIMEOUT_MS,
     TOKEN_ESTIMATE_NOTE,
     MESSAGE_OVERHEAD_TOKENS,
     SHORT_SENTENCE_MAX,

@@ -604,7 +604,8 @@ avgChapterWords: totalAverage,
 * 空正文章只留标题行。没有未删章时仍输出书名等头部信息。
 * 返回 { text, fileName, format, report: { ok, chapterCount, wordCount,
 * volumeCount, message}}；volumeCount 为实际导出的非空卷数（不含未分卷），
-* fileName 为清洗后的书名 +.txt/.md。
+* fileName 为清洗后的书名 +.txt/.md，实际带了卷（volumeCount>0）时加
+* 「-带分卷」后缀，与平铺导出的同名文件区分、不互相覆盖。
 * ================================================================ */
 
 function sanitizeFileName(title) {
@@ -653,7 +654,8 @@ if (body) blocks.push(body);
 
 return {
 text: blocks.join("\n\n") + "\n",
-fileName: sanitizeFileName(bookTitle) + (format === "md"? ".md": ".txt"),
+fileName: sanitizeFileName(bookTitle) + (volumeCount? "-带分卷": "") +
+(format === "md"? ".md": ".txt"),
 format,
 report: {
 ok: true,

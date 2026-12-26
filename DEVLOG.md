@@ -3,6 +3,26 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2026-12-26 每小时轮次 · 创支柱：AI 生成错误人话化 + 超时 + 返回健壮性（sw v46，含 v44/v45 一并发布）
+- 对齐：线上 sw v43，本地 v45（写/传两轮推送均被服务重启中断）；本轮创支柱做完合并为 v46 一并推。
+- 审计：v43 错误人话化只覆盖「测试连接」；三条真实生成路径（runAi/runPlanAi/sendChatMessage）各自裸 fetch：原始英文报错直出且可能回显 Key、无超时永久卡「生成中」、Base URL 带完整 /chat/completions 时重复拼接 404、content 为数组 parts 时 .trim() 崩溃、思考型模型只回 reasoning_content 报「没有返回文本」、finish_reason=length 截断无提示半截当完整。
+- 实现：ai-tools.js 新增纯函数 aiChatUrl/extractAiText/formatAiError/AI_REQUEST_TIMEOUT_MS(180s)，classifyAiError 补 AbortError→timeout、402→rate_limit；app.js 新增共享 fetchAiChatText/aiFailureText，三处改走共享层，截断 toast 明示，思考内容不冒充正文。本地数据结构不变，Key 仍只存浏览器本地。
+- 门禁：tests/ai-generation.test.js 8 项先红后绿；jsdom 真实加载全部脚本走建种子书→打开→AI 助手生成四场景（401 人话+Key 打码/数组 content 拼接/截断警告/只有思考明示，端点不重复拼接、按钮恢复、零页面错误，verify-ai-generation-jsdom.mjs）；全量测试与推送结果见本轮汇报/hidden_files。真浏览器第一眼与真实免费 Key 调用仍未验证（无 Key）。
+- 下一轮轮换「写」支柱。
+
+## 2026-12-26 每小时轮次 · 传支柱：导出不静默丢分卷（sw v45，含 v44 一并发布）
+- 上一轮写支柱 v44 本地验通但推送被服务重启中断、线上仍 v43；本轮传支柱做完后合并推送 v45，避免两次批准。
+- 审计：带分卷 TXT/MD 已有专用按钮（volume-tools exportWithVolumes），平铺 TXT 是投稿需要的故意选项，不能合并掉；真实缺陷是点普通 TXT/MD 静默丢卷名无提示、两种导出同名互相覆盖、平铺 novelToText 遇畸形章节项崩溃/无标题章正文并入上一章/回收站靠调用方过滤。
+- 实现：平铺导出有分卷时 toast 明示不带卷名并指路带分卷按钮，按钮 title 写清；exportWithVolumes 实际带非空卷时文件名加「-带分卷」后缀；novelToText 过滤回收站/畸形项、无标题补第X章，正常数据逐字不变。
+- 门禁：tests/export-volumes.test.js 5 项先红（3 失败）后绿，volume-tools 文件名断言随新语义更新；全量 1242/1242。界面路径验证与推送结果见本轮汇报/hidden_files。
+- 下一轮轮换「创」支柱。
+
+## 2026-12-26 每小时轮次 · 写支柱：每章光标/滚动位置记忆（sw v44）
+- 用户定方向「写传创做到极致」后第一轮，支柱轮换从「写」开始。审计写作路径：字数 WeakMap 缓存、自动保存防抖+切后台 flush、配额预警、撤销栈、自动快照均已齐；真实缺口是切章/切书/刷新后光标与滚动全丢、回章首——标杆写作软件（橙瓜/作家助手/Scrivener）均按章记忆位置。
+- 实现：章节兼容字段 `cursorPos`/`scrollTop`；`history-tools.js` 新增纯函数 `normalizeEditorPosition`（无记录/畸形返回 null 保持章首旧行为、正文改短钳制文末、章首 0 是合法记录）；`app.js` 在 renderEditor 切章中央路径覆盖正文前捕获旧章、同步后恢复新章，touchChapter/选区变化/滚动/关页 flush 均捕获；位置变化不 bump updatedAt（不污染同步 newer-wins 与书架排序），纯位置落盘走切章/关页立即写 + 8 秒静默兜底，不在阅读滚动时频繁整包序列化；恢复不抢焦点（手机不弹键盘）；撤销栈种子光标与恢复位置一致；sanitizeNovels 规范化畸形位置字段。
+- 门禁：新测试 `tests/writing-position.test.js` 8 项先在旧代码全红再实现转绿；全量测试见本轮汇报。真浏览器发布前验证受阻（浏览器拒绝 localhost、本机 Chromium 有策略锁、Playwright 下载失败），改 jsdom 真实加载全部脚本走建书→长文→光标停中间→切章→切回→模拟刷新→删测试书全路径（光标 2160 精确恢复、落盘字段正确、零页面错误；jsdom 无布局，滚动像素不可验），发布后用真浏览器在线上版复测滚动与第一眼。
+- 下一轮轮换「传」支柱。
+
 ## 2026-12-20 三项升级（AI 免费预置 / WebDAV 协议实测 / 新手引导，sw v43）
 - 三项升级（2026-12-20，离线缓存升至 v43）：① AI 免费接口开箱用——设置里预置智谱 GLM（GLM-4.7-Flash/GLM-4-Flash）、NVIDIA NIM、Google Gemini、Groq、OpenRouter 免费模型，选预置自动填 Base URL+模型名，附「去申请免费 Key」链接与免费额度说明（以官网为准），用户只粘贴自己的免费 Key（只存本地浏览器，代码/仓库无任何真实 Key）；新增「测试连接」最小请求验证，错误人话化区分 Key 无效/限流/模型地址不对/服务商故障/网络或 CORS；未配置时 AI 面板改为三步引导。② 云同步实测——本地真实 WebDAV 协议往返测试（PUT/GET/HEAD/PROPFIND/MKCOL+Basic Auth+CORS）：首次上传、异设备下载恢复、双端改同一章冲突（keep-both/newer-wins 不静默覆盖）、错密码 401 不覆盖远端、服务器不可达、损坏包拒绝、200 章约 100 万字超大书架字节级完整；审计修复敏感键变体（authToken/secretKey 等）与 URL 内嵌凭据进同步包、脏包 checksum 未重算、__proto__ id、无 id 作品重复合并、filename 路径逃逸等；同步中心补坚果云免费版填法与覆盖/冲突说明。真实第三方服务器（坚果云等）无账号未测。③ 新手引导——首次空书架显示三步卡片（建书→写章自动保存→AI/设定卡在哪），可跳过/Esc 关、看过不再弹、设置可重看；空书架补「AI 构思一本书」「导入已有小说」按钮。新增 ai-presets/webdav-protocol/onboarding/integration-v43 测试。
 

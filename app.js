@@ -24,14 +24,14 @@ const { cleanPlatformText, checkSensitiveWords, parseWordList, repeatedPhrases, 
 const { extractCharacterMentions, buildRelationshipGraph, buildTimeline, foreshadowCandidates, matchForeshadows, buildAiCheckPrompt, parseCharacterName } = window.MojianStoryTools || {};
 // 历史工具（history-tools.js）：撤销栈 / 自动快照策略；计划工具（planner-tools.js）：连续天数/日历/预测/备份/提醒/冲刺汇总；
 // 打印工具（print-tools.js）：打印稿 / 分享卡 / 阅读时长
-const { createUndoStack, shouldAutoSnapshot } = window.MojianHistoryTools || {};
+const { createUndoStack, shouldAutoSnapshot, normalizeEditorPosition } = window.MojianHistoryTools || {};
 const { streakInfo, calendarMonth, goalForecast, backupStatus, reminderPlan, sprintStats } = window.MojianPlannerTools || {};
 const { buildPrintableHtml, buildShareCardData, renderShareCardSvg, estimateReadingTime } = window.MojianPrintTools || {};
 // 多格式导入（import-tools.js）：Markdown/HTML 解析 + 编码识别（UTF-8/UTF-16/GBK）
 const { parseMarkdownNovel, parseHtmlNovel, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
 // 大纲工具（outline-tools.js）：覆盖率/每章目标/场景卡/大纲提示词；AI 工具（ai-tools.js）：模板/token 粗估/整章解析/文风
 const { outlineCoverage, chapterTargets, sceneCardsFromChapter, buildOutlinePrompt } = window.MojianOutlineTools || {};
-const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest } = window.MojianAiTools || {};
+const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
 const { shouldShowOnboarding, ONBOARDING_STEPS, ONBOARDING_SEEN_KEY } = window.MojianOnboardingTools || {};
 // 本地校对（proofread-tools.js）：proofreadNovel(liveNovelView) 的 chapterIndex 为传入数组（即未删章）下标
 const { proofreadNovel, summarizeIssues } = window.MojianProofreadTools || {};
@@ -294,12 +294,23 @@ function sanitizeNovels(raw) {
     ...n,
     id: typeof n.id === "string" && n.id ? n.id : uid(),
     title: typeof n.title === "string" && n.title ? n.title : "未命名作品",
-    chapters: Array.isArray(n.chapters) ? n.chapters.filter(isObj).map(c => ({
-      ...c,
-      id: typeof c.id === "string" && c.id ? c.id : uid(),
-      title: typeof c.title === "string" ? c.title : "",
-      content: typeof c.content === "string" ? c.content : ""
-    })) : [],
+    chapters: Array.isArray(n.chapters) ? n.chapters.filter(isObj).map(c => {
+      const content = typeof c.content === "string" ? c.content : "";
+      const chapter = {
+        ...c,
+        id: typeof c.id === "string" && c.id ? c.id : uid(),
+        title: typeof c.title === "string" ? c.title : "",
+        content
+      };
+      // 光标/滚动位置（兼容新增字段）：畸形值直接删掉按无记录处理，
+      // 合法值钳制到当前正文长度内，避免同步/导入改短正文后光标越界
+      const pos = normalizeEditorPosition
+        ? normalizeEditorPosition(c, content.length)
+        : null;
+      if (pos) { chapter.cursorPos = pos.cursor; chapter.scrollTop = pos.scroll; }
+      else { delete chapter.cursorPos; delete chapter.scrollTop; }
+      return chapter;
+    }) : [],
     notes: Array.isArray(n.notes) ? n.notes.filter(isObj) : []
   }));
 }
@@ -353,6 +364,7 @@ function loadState() {
 }
 let saveFailureNotified = false;
 let savePending = false; // 有防抖中的未落盘修改（切后台/关页时据此立即 flush）
+let positionDirty = false; // 光标/滚动位置已变但还没随任何一次保存落盘
 let quotaWarnedLevel = 0; // 0 未提醒 / 1 接近上限 / 2 非常接近（每会话每档只提醒一次）
 const QUOTA_WARN_CHARS = 3000000; // localStorage 常见配额约 5MB(UTF-16)，序列化超 300 万字符即预警
 const QUOTA_CRITICAL_CHARS = 4000000;
@@ -378,6 +390,7 @@ function saveState(immediate = false) {
       }
       return false;
     }
+    positionDirty = false; // 本次落盘已包含最新光标/滚动位置
     if (saveFailureNotified) {
       saveFailureNotified = false;
       const banner = document.getElementById("saveFailureBanner");
@@ -629,6 +642,10 @@ function renderEditor() {
   ensureLiveChapter(novel);
   let chapter = activeChapter();
   state.activeChapterId = chapter.id; novel.lastChapterId = chapter.id;
+  const chapterSwitched = undoChapterId !== chapter.id;
+  // 切章/切书/首次打开：覆盖正文前先把旧章光标/滚动记下来，
+  // 正文同步完（函数末尾）再恢复新章上次的位置
+  if (chapterSwitched) { captureEditorPosition(); editorShownChapterId = chapter.id; }
   $("#novelTitleSide").textContent = novel.title;
   const live = liveChapters(novel);
   $("#novelMetaSide").textContent = `${novel.genre || "未分类"} · ${live.length} 章 · ${novelWords(novel).toLocaleString()} 字`;
@@ -655,7 +672,6 @@ function renderEditor() {
   bindChapterList(novel);
 
   if (document.activeElement !== $("#chapterTitle")) $("#chapterTitle").value = chapter.title;
-  const chapterSwitched = undoChapterId !== chapter.id;
   // 切章时强制同步编辑器正文（即使焦点还在编辑器里，如 Alt+↑/↓ 切章），并重置撤销栈与自动快照基线
   if (chapterSwitched || document.activeElement !== $("#editor")) $("#editor").value = chapter.content;
   if (chapterSwitched) seedUndo(chapter); else refreshUndoButtons();
@@ -699,6 +715,7 @@ function renderEditor() {
   if ($("#tab-chat") && $("#tab-chat").classList.contains("active")) renderChat();
   if ($("#tab-insight").classList.contains("active")) renderInsight();
   applyEditorModes(false); // 段落聚焦镜像 / 打字机留白与当前章正文同步（默认关时仅隐藏镜像）
+  if (chapterSwitched) restoreEditorPosition(chapter); // 回到本章上次写到的位置
 }
 // 全书统一每章字数目标（兼容字段 novel.defaultChapterTarget，旧数据缺失/非法按未设）
 function defaultChapterTargetOf(novel) {
@@ -925,13 +942,14 @@ function bindEditorModes() {
   if (!editor || !wrap || editor._modesBound) return;
   editor._modesBound = true;
   editor.addEventListener("input", () => scheduleEditorModes(true));
-  editor.addEventListener("scroll", () => syncMirrorTransform(), { passive: true });
+  editor.addEventListener("scroll", () => { syncMirrorTransform(); captureEditorPositionSoon(); }, { passive: true });
   editor.addEventListener("compositionstart", () => wrap.classList.add("composing"));
   editor.addEventListener("compositionend", () => { wrap.classList.remove("composing"); scheduleEditorModes(true); });
   document.addEventListener("selectionchange", () => {
     if (document.activeElement !== editor) return;
     updateSelectionWordsDisplay();
     scheduleEditorModes(true);
+    captureEditorPositionSoon();
   });
   if (typeof window !== "undefined" && window.addEventListener) {
     window.addEventListener("resize", () => applyEditorModes(false));
@@ -3643,6 +3661,59 @@ function syncChapterSidebar(novel, chapter) {
     }
   }
 }
+/* ---------- 每章光标 / 滚动位置记忆 ----------
+   切章、切书、刷新后回到上次写到的位置（标杆写作软件的底线体验）。
+   位置存在章节兼容字段 cursorPos/scrollTop；只动位置不算内容修改：
+   绝不 bump chapter/novel 的 updatedAt，避免污染同步 newer-wins 与
+   书架排序。落盘时机：打字时随内容保存一起走；纯移光标/滚动先记
+   脏标记，切章/切后台/关页时立即落盘，另有 8 秒静默兜底防崩溃丢位
+   （不在阅读滚动时频繁整包序列化）。 */
+let editorShownChapterId = null; // 编辑器当前正文属于哪一章（捕获时认这个，不认 activeChapterId）
+let positionSaveTimer = null;
+let positionCaptureTimer = null;
+function chapterById(id) {
+  for (const n of state.novels) {
+    const c = (n.chapters || []).find(x => x.id === id);
+    if (c) return c;
+  }
+  return null;
+}
+function captureEditorPosition() {
+  const editor = $("#editor");
+  if (!editor || !editorShownChapterId) return;
+  const chapter = chapterById(editorShownChapterId);
+  if (!chapter) return;
+  const cursor = editor.selectionStart;
+  if (cursor == null) return;
+  const scroll = Math.max(0, editor.scrollTop || 0);
+  if (chapter.cursorPos === cursor && chapter.scrollTop === scroll) return;
+  chapter.cursorPos = cursor;
+  chapter.scrollTop = scroll;
+  positionDirty = true;
+  clearTimeout(positionSaveTimer);
+  positionSaveTimer = setTimeout(() => {
+    positionSaveTimer = null;
+    if (positionDirty) saveState(true);
+  }, 8000);
+}
+// 滚动/选区变化高频触发：防抖后捕获，避免逐事件扫章节表
+function captureEditorPositionSoon() {
+  clearTimeout(positionCaptureTimer);
+  positionCaptureTimer = setTimeout(() => { positionCaptureTimer = null; captureEditorPosition(); }, 300);
+}
+function restoreEditorPosition(chapter) {
+  const editor = $("#editor");
+  if (!editor || !chapter) return;
+  const pos = normalizeEditorPosition
+    ? normalizeEditorPosition(chapter, (chapter.content || "").length)
+    : null;
+  const cursor = pos ? pos.cursor : 0;
+  // 只设选区与滚动、绝不抢焦点：手机上打开章节不该自动弹键盘
+  try { editor.setSelectionRange(cursor, cursor); } catch { /* 选区已钳制，忽略异常 */ }
+  const maxScroll = Math.max(0, (editor.scrollHeight || 0) - (editor.clientHeight || 0));
+  editor.scrollTop = pos ? Math.min(pos.scroll, maxScroll) : 0;
+  syncMirrorTransform();
+}
 function touchChapter() {
   const novel = activeNovel(), chapter = activeChapter(); if (!novel || !chapter) return;
   const nowWords = wordCount($("#editor").value);
@@ -3656,6 +3727,7 @@ function touchChapter() {
   if (outlineEl) chapter.outline = outlineEl.value;
   if (summaryEl) chapter.summary = summaryEl.value;
   chapter.updatedAt = Date.now(); novel.updatedAt = Date.now(); novel.lastChapterId = chapter.id;
+  captureEditorPosition(); // 光标/滚动随本次内容保存一起落盘
   updateWordCount(); syncChapterSidebar(novel, chapter); saveState();
   if ($("#tab-stats").classList.contains("active")) scheduleStatsRender();
   updateSprintWords();
@@ -3685,7 +3757,11 @@ function refreshUndoButtons() {
 }
 function seedUndo(chapter) {
   undoChapterId = chapter.id;
-  if (undoStack) undoStack.clear({ value: chapter.content || "", selectionStart: 0, selectionEnd: 0 });
+  const pos = normalizeEditorPosition
+    ? normalizeEditorPosition(chapter, (chapter.content || "").length)
+    : null;
+  const cursor = pos ? pos.cursor : 0;
+  if (undoStack) undoStack.clear({ value: chapter.content || "", selectionStart: cursor, selectionEnd: cursor });
   if (!autoSnapState.has(chapter.id)) {
     const snaps = chapter.snapshots || [];
     const last = snaps[snaps.length - 1];
@@ -4638,7 +4714,10 @@ download(`${novel.title}.docx`, new Blob([buildDocx(view)], { type: DOCX_MIME })
 } catch (err) { toast(`DOCX 导出失败：${err && err.message ? err.message : err}`); return; }
 }
 else download(`${novel.title}.txt`, novelToText(view));
-toast("已导出");
+// 平铺 TXT/Markdown 不带卷名：本书有分卷时明示，避免静默丢结构还以为导全了
+if ((kind === "txt" || kind === "md" || !kind) && volumesOf(novel).length) {
+toast(`已平铺导出（不带卷名）；要带卷名请点「带分卷 ${kind === "md" ? "Markdown" : "TXT"}」`);
+} else toast("已导出");
 }
 function printNovel() {
   const novel = activeNovel(); if (!novel) return;
@@ -5478,6 +5557,47 @@ toast(`已新建「${title}」`);
 } }
 ]);
 }
+/* 三条真实生成路径（AI 助手/章节计划/AI 搭档）共用请求层：
+   端点拼接容忍用户粘贴完整 /chat/completions 地址；带超时中断，
+   服务商挂起时不再永远卡「生成中」；错误经 classifyAiError 人话化
+   （与测试连接同口径，原文打码）；content 数组/只有思考过程/输出
+   截断都明示，不崩溃、不把思考或半截冒充完整正文。 */
+function aiFailureText(e) {
+if (e && e.aiHuman) return e.message;
+if (formatAiError) return formatAiError(e && e.aiStatus ? { status: e.aiStatus, message: e.aiRaw || "" } : e);
+return (e && e.message) || String(e);
+}
+async function fetchAiChatText(body) {
+const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+const timer = controller ? setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS || 180000) : null;
+try {
+const url = aiChatUrl ? aiChatUrl(state.ai.baseUrl)
+  : state.ai.baseUrl.replace(/\/+$/, "") + "/chat/completions";
+const res = await fetch(url, {
+method: "POST",
+headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.ai.apiKey },
+body: JSON.stringify(body),
+signal: controller ? controller.signal : undefined
+});
+if (!res.ok) {
+const err = new Error("接口调用失败");
+err.aiStatus = res.status;
+err.aiRaw = await res.text().catch(() => "");
+throw err;
+}
+const data = await res.json().catch(() => null);
+if (!data) { const err = new Error("接口返回的不是可识别的 JSON，可能是 Base URL 填错（填到了网页地址）。核对预置的 Base URL 后重试，或用「复制提示词」手动生成。"); err.aiHuman = true; throw err; }
+const out = extractAiText ? extractAiText(data)
+  : { text: ((data.choices?.[0]?.message?.content) || "").trim(), truncated: false, reasoningOnly: false };
+if (!out.text) {
+const err = new Error(out.reasoningOnly
+  ? "模型只返回了思考过程、没有正文（思考型模型常见）。换一个非思考模型，或重试一次；思考内容不会被当作正文插入。"
+  : "接口没有返回文本。可能是模型名不对或内容被服务商拦截，核对配置后重试，或用「复制提示词」手动生成。");
+err.aiHuman = true; throw err;
+}
+return out;
+} finally { if (timer) clearTimeout(timer); }
+}
 async function runAi() {
 const prompt = buildAiPrompt();
 updateAiTokenEstimate(prompt);
@@ -5488,19 +5608,11 @@ return;
 }
 const btn = $("#btnAiRun"); btn.disabled = true; btn.textContent = "生成中…";
 try {
-const url = state.ai.baseUrl.replace(/\/+$/, "") + "/chat/completions";
-const res = await fetch(url, {
-method: "POST",
-headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.ai.apiKey},
-body: JSON.stringify({ model: state.ai.model, messages: [{ role: "user", content: prompt}], temperature: 0.8})
-});
-if (!res.ok) throw new Error(`接口返回 ${res.status}：${(await res.text()).slice(0, 200)}`);
-const data = await res.json();
-const text = data.choices?.[0]?.message?.content?.trim();
-if (!text) throw new Error("接口没有返回文本");
-$("#aiResult").value = text; toast("AI 生成完成");
+const out = await fetchAiChatText({ model: state.ai.model, messages: [{ role: "user", content: prompt }], temperature: 0.8 });
+$("#aiResult").value = out.text;
+toast(out.truncated ? "AI 输出达到长度上限被截断，结果可能不完整，插入前请检查结尾" : "AI 生成完成");
 } catch (e) {
-$("#aiResult").value = "生成失败：" + e.message + "\n\n常见原因：Base URL/模型名不对、Key 无效、服务商不支持浏览器跨域（CORS）。你仍可点「复制提示词」到 AI 工具里生成。";
+$("#aiResult").value = "生成失败：" + aiFailureText(e) + "\n\n你仍可点「复制提示词」到 AI 工具里生成，再把结果粘回这里插入正文。";
 } finally { btn.disabled = false; btn.textContent = "生成";}
 }
 function insertAiResult(where) {
@@ -5796,24 +5908,17 @@ async function runPlanAi() {
   if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
   if (status) status.textContent = `正在用 ${state.ai.model} 生成章节计划…`;
   try {
-    const url = state.ai.baseUrl.replace(/\/+$/, "") + "/chat/completions";
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.ai.apiKey },
-      body: JSON.stringify({ model: state.ai.model, messages: [{ role: "user", content: prompt }], temperature: 0.8 })
-    });
-    if (!res.ok) throw new Error(`接口返回 ${res.status}：${(await res.text()).slice(0, 200)}`);
-    const data = await res.json();
-    const text = data.choices?.[0]?.message?.content?.trim();
-    if (!text) throw new Error("接口没有返回文本");
+    const out = await fetchAiChatText({ model: state.ai.model, messages: [{ role: "user", content: prompt }], temperature: 0.8 });
+    const text = out.text;
     if (token !== planState.token || !activeNovel() || activeNovel().id !== novel.id) return; // 已切书，丢弃
     planState.pasteText = text;
     const paste = $("#planPaste"); if (paste) paste.value = text;
     if (status) status.innerHTML = planStatusHtml();
     parsePlanText(text, "AI 生成");
+    if (out.truncated) toast("AI 输出达到长度上限被截断，计划可能不完整，请核对章数");
   } catch (e) {
-    if (status) status.textContent = "生成失败：" + e.message
-      + "。常见原因：Base URL/模型名不对、Key 无效、服务商不支持浏览器跨域（CORS）。你仍可点「复制提示词」到 AI 工具里生成，再粘回来解析。";
+    if (status) status.textContent = "生成失败：" + aiFailureText(e)
+      + " 你仍可点「复制提示词」到 AI 工具里生成，再粘回来解析。";
     toast("AI 生成失败，可复制提示词到外部 AI 兜底");
   } finally {
     planState.generating = false;
@@ -6029,21 +6134,12 @@ const btn = $("#btnChatSend");
 chatState.sending = true;
 if (btn) { btn.disabled = true; btn.textContent = "等待回复…";}
 try {
-const url = state.ai.baseUrl.replace(/\/+$/, "") + "/chat/completions";
-const res = await fetch(url, {
-method: "POST",
-headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.ai.apiKey},
-body: JSON.stringify(req.body)
-});
-if (!res.ok) throw new Error(`接口返回 ${res.status}：${(await res.text()).slice(0, 200)}`);
-const data = await res.json();
-const reply = data.choices?.[0]?.message?.content?.trim();
-if (!reply) throw new Error("接口没有返回文本");
-addMessage(conv, "assistant", reply);
+const out = await fetchAiChatText(req.body);
+addMessage(conv, "assistant", out.text);
 persistConversation(novel);
-toast("AI 搭档已回复");
+toast(out.truncated ? "AI 搭档已回复（输出达到长度上限被截断，回复可能不完整）" : "AI 搭档已回复");
 } catch (e) {
-toast("对话失败：" + e.message + "（你的消息已保留，可检查配置后重新发送或复制提示词兜底）");
+toast("对话失败：" + aiFailureText(e) + "（你的消息已保留，可检查配置后重新发送或复制提示词兜底）");
 } finally {
 chatState.sending = false;
 if (btn) { btn.disabled = false; btn.textContent = "发送";}
@@ -10988,8 +11084,9 @@ $("#btnAiAppend").onclick = () => insertAiResult("append");
 $("#btnAiReplace").onclick = () => insertAiResult("replace");
 // 切后台/锁屏/关页前把防抖中的修改立即落盘（手机上最常见的丢稿场景）
 const flushPendingSave = () => {
-  if (!savePending) return;
-  try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ }
+  captureEditorPosition(); // 关页/切后台前把最新光标/滚动位置记进 state
+  if (!savePending && !positionDirty) return;
+  if (savePending) { try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ } }
   saveState(true);
 };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPendingSave(); });

@@ -64,7 +64,7 @@ test("SW 新版有更新提示、回前台查更新、刷新前先落盘", () =>
   assert.match(app, /reg\.update\(\)/);
   const prompt = app.slice(app.indexOf("const promptUpdate"), app.indexOf("if (reg.waiting"));
   assert.match(prompt, /saveState\(true\); location\.reload\(\)/);
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v43";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v46";/);
 });
 
 test("切后台/关页 flush 防抖中的未保存修改", () => {
@@ -75,7 +75,9 @@ test("切后台/关页 flush 防抖中的未保存修改", () => {
   assert.match(app, /window\.addEventListener\("beforeunload", flushPendingSave\)/);
   const flushAt = app.indexOf("const flushPendingSave");
   const flush = app.slice(flushAt, app.indexOf('$("#modalClose")', flushAt));
-  assert.match(flush, /if \(!savePending\) return;/);
+  // 内容与光标位置都无待落盘时才跳过；任一有脏数据都立即落盘
+  assert.match(flush, /if \(!savePending && !positionDirty\) return;/);
+  assert.match(flush, /captureEditorPosition\(\)/);
   assert.match(flush, /saveState\(true\)/);
 });
 
