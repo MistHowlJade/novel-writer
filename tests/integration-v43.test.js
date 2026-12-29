@@ -24,5 +24,5 @@ test("新手引导接线：渲染/跳过/Esc/设置重看/空书架按钮", () =
   for (const token of ["renderOnboarding", "dismissOnboarding", "btnReviewOnboarding", "btnEmptyAi", "btnEmptyImport", "shouldShowOnboarding"])
     assert.ok(app.includes(token), token);
   assert.ok(html.includes("onboarding-tools.js"));
-  assert.ok(sw.includes("onboarding-tools.js") && sw.includes("v46"));
+  assert.ok(sw.includes("onboarding-tools.js") && sw.includes("v51"));
 });

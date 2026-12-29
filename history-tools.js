@@ -9,6 +9,7 @@
  *   diffSummary(before, after) 改动量摘要（供 UI 显示「+x / -y 字」）
  *   shouldAutoSnapshot(...)   自动快照策略（纯函数，调用方负责真正存快照）
  *   normalizeEditorPosition(pos, contentLength) 每章光标/滚动位置规范化
+ *   mergeExternalState(local, external, opts) 多窗口保存合并（防整包覆盖丢稿）
  *
  * 计数口径（重要）：
  *   - diffSummary 按 Unicode 码点计数（Array.from 迭代），不是 UTF-16 单元：
@@ -63,7 +64,8 @@
    * 直接回到这一串打字之前的状态。paste / replace / format / init 等
    * 其它 type 永不合并，且会打断后续 typing 的合并（下一次 typing 另起一步）。
    * undo / redo / clear 之后同样打断合并。meta.merge === false 可强制另起
-   * 一步（例如刚敲了回车、句号，想让撤销粒度更细时由调用方决定）。
+   * 一步；meta.breakAfter === true 表示这一步到此为止（刚敲完句号/回车
+   * 分段），本次 push 照常合并或入栈，下一次 typing 另起一步。
    *
    * options:
    *   limit          最多保留的状态数（含当前状态），默认 100，最小 1；
@@ -162,6 +164,9 @@
         // 并入上一步：只更新当前状态，合并前状态仍是 undo 的落点。
         entries[index] = next;
         lastPushTime = t;
+        // meta.breakAfter：这一步到此为止（如刚敲完句号/回车分段），
+        // 下一次 typing 另起一步，撤销粒度落在句/段边界而不是只靠停顿。
+        if (meta && meta.breakAfter) { lastType = null; mergeGroupStart = null; }
         return { pushed: true, merged: true, depth: entries.length };
       }
 
@@ -176,6 +181,7 @@
       lastType = type;
       lastPushTime = t;
       mergeGroupStart = type === "typing" ? t : null;
+      if (meta && meta.breakAfter) { lastType = null; mergeGroupStart = null; }
       return { pushed: true, merged: false, depth: entries.length };
     }
 
@@ -380,11 +386,91 @@
     };
   }
 
+  /* ================================================================
+   * 5. 多窗口保存合并
+   * ================================================================
+   * 整包 state 存一个 localStorage key：两个窗口/标签页（或 PWA+浏览器）
+   * 同开时，后保存的旧窗口会把先保存窗口的新章整包覆盖。调用方在保存前
+   * 发现盘上已被别的窗口改过、且本窗口有未落盘修改时，用这里合并而不是
+   * 覆盖：作品/章节/设定卡/收件箱按 id 并集；同章取 updatedAt 新者，
+   * 但正在编辑的章（opts.activeChapterId）以本窗口为准（未落盘打字不能
+   * 被另一窗口的旧时间戳判定吃掉）；今日字数逐日取大不回退；本窗口的
+   * 视图（active*）、设置与 AI 配置不被另一窗口带走。代价：另一窗口的
+   * 删除在合并路径下不传播（被删章可能复活）——复活可再删，丢稿找不回，
+   * 取舍偏向不丢稿；本窗口无未落盘修改时调用方应直接采纳外部状态，
+   * 删除照常生效。畸形外部数据一律按空处理，绝不清空本窗口稿件。
+   */
+  function mergeExternalState(local, external, opts) {
+    const isObj = v => v && typeof v === "object" && !Array.isArray(v);
+    const loc = isObj(local) ? local : {};
+    const ext = isObj(external) ? external : {};
+    const activeChapterId = opts && typeof opts.activeChapterId === "string" ? opts.activeChapterId : null;
+    const ts = v => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+    const byId = arr => {
+      const map = new Map();
+      (Array.isArray(arr) ? arr : []).forEach(item => {
+        if (isObj(item) && typeof item.id === "string" && item.id && !map.has(item.id)) map.set(item.id, item);
+      });
+      return map;
+    };
+    // 按 id 并集：本窗口顺序在前，外部独有项按外部顺序追加；同 id 由 pick 定胜负
+    function unionById(localArr, extArr, pick) {
+      const extMap = byId(extArr);
+      const seen = new Set();
+      const out = [];
+      (Array.isArray(localArr) ? localArr : []).forEach(item => {
+        if (!isObj(item)) return;
+        if (typeof item.id === "string" && item.id) {
+          if (seen.has(item.id)) return;
+          seen.add(item.id);
+          const other = extMap.get(item.id);
+          out.push(other ? pick(item, other) : item);
+        } else out.push(item);
+      });
+      (Array.isArray(extArr) ? extArr : []).forEach(item => {
+        if (isObj(item) && typeof item.id === "string" && item.id && !seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item);
+        }
+      });
+      return out;
+    }
+    const pickNewer = (a, b) => (ts(b.updatedAt) > ts(a.updatedAt) ? b : a);
+    function mergeNovel(a, b) {
+      const newer = pickNewer(a, b);
+      const chapters = unionById(a.chapters, b.chapters, (ca, cb) =>
+        ca.id === activeChapterId ? ca : pickNewer(ca, cb));
+      const notes = unionById(a.notes, b.notes, pickNewer);
+      return { ...newer, chapters, notes, updatedAt: Math.max(ts(a.updatedAt), ts(b.updatedAt)) };
+    }
+    const daily = {};
+    [ext.daily, loc.daily].forEach(d => {
+      if (!isObj(d)) return;
+      Object.entries(d).forEach(([k, v]) => {
+        if (typeof v === "number" && Number.isFinite(v)) daily[k] = Math.max(daily[k] || 0, v);
+      });
+    });
+    const conversations = { ...(isObj(ext.conversations) ? ext.conversations : {}),
+      ...(isObj(loc.conversations) ? loc.conversations : {}) };
+    const achievements = [...new Set([...(Array.isArray(ext.unlockedAchievements) ? ext.unlockedAchievements : []),
+      ...(Array.isArray(loc.unlockedAchievements) ? loc.unlockedAchievements : [])]
+      .filter(id => typeof id === "string" && id))];
+    return {
+      ...ext, ...loc,
+      novels: unionById(loc.novels, ext.novels, mergeNovel),
+      daily,
+      inbox: unionById(loc.inbox, ext.inbox, a => a),
+      conversations,
+      unlockedAchievements: achievements,
+    };
+  }
+
   return {
     createUndoStack,
     diffSummary,
     shouldAutoSnapshot,
     normalizeEditorPosition,
+    mergeExternalState,
     DEFAULTS: Object.freeze({
       limit: DEFAULT_LIMIT,
       mergeWindowMs: DEFAULT_MERGE_WINDOW_MS,

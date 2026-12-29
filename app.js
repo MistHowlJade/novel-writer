@@ -2,7 +2,8 @@
 const STORAGE_KEY = "mojian-novel-writer-v1";
 // 主数据损坏时的原始文本备份（独立 key，只保留最近一份，见 loadState/backupCorruptRaw）
 const CORRUPT_BACKUP_KEY = "mojian-novel-writer-corrupt-backup";
-let corruptRecovery = null; // 本次加载刚发生损坏恢复时的记录 { at, originalLength, savedLength, truncated, backupSaved, readFailed? }
+let corruptRecovery = null;
+let lastKnownStorageRaw = null; // 本窗口最后已知盘上主数据原文（多窗口防覆盖比对基准） // 本次加载刚发生损坏恢复时的记录 { at, originalLength, savedLength, truncated, backupSaved, readFailed? }
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
@@ -12,7 +13,7 @@ const esc = (v = "") => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<":
 // 与其他模块一致用 || {} 兜底：core.js 加载失败时不整页白屏，页面底部初始化会
 // 显示「核心模块加载失败」横幅并停在静态页面（不绑定事件、不渲染、不保存，绝不覆盖稿件）。
 const coreModule = window.MojianCore || {};
-const { wordCount, novelToText, analyzeText, countMatches, findReplace, buildEpub } = coreModule;
+const { wordCount, novelToText, prepareTxtDownload, analyzeText, countMatches, findReplace, buildEpub } = coreModule;
 const splitChaptersCore = coreModule.splitChapters;
 const splitChaptersWithVolumesCore = coreModule.splitChaptersWithVolumes;
 const CORE_MODULE_READY = ["wordCount", "novelToText", "analyzeText", "countMatches", "findReplace", "buildEpub", "splitChapters"]
@@ -24,14 +25,14 @@ const { cleanPlatformText, checkSensitiveWords, parseWordList, repeatedPhrases, 
 const { extractCharacterMentions, buildRelationshipGraph, buildTimeline, foreshadowCandidates, matchForeshadows, buildAiCheckPrompt, parseCharacterName } = window.MojianStoryTools || {};
 // 历史工具（history-tools.js）：撤销栈 / 自动快照策略；计划工具（planner-tools.js）：连续天数/日历/预测/备份/提醒/冲刺汇总；
 // 打印工具（print-tools.js）：打印稿 / 分享卡 / 阅读时长
-const { createUndoStack, shouldAutoSnapshot, normalizeEditorPosition } = window.MojianHistoryTools || {};
+const { createUndoStack, shouldAutoSnapshot, normalizeEditorPosition, mergeExternalState } = window.MojianHistoryTools || {};
 const { streakInfo, calendarMonth, goalForecast, backupStatus, reminderPlan, sprintStats } = window.MojianPlannerTools || {};
 const { buildPrintableHtml, buildShareCardData, renderShareCardSvg, estimateReadingTime } = window.MojianPrintTools || {};
 // 多格式导入（import-tools.js）：Markdown/HTML 解析 + 编码识别（UTF-8/UTF-16/GBK）
 const { parseMarkdownNovel, parseHtmlNovel, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
 // 大纲工具（outline-tools.js）：覆盖率/每章目标/场景卡/大纲提示词；AI 工具（ai-tools.js）：模板/token 粗估/整章解析/文风
 const { outlineCoverage, chapterTargets, sceneCardsFromChapter, buildOutlinePrompt } = window.MojianOutlineTools || {};
-const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
+const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
 const { shouldShowOnboarding, ONBOARDING_STEPS, ONBOARDING_SEEN_KEY } = window.MojianOnboardingTools || {};
 // 本地校对（proofread-tools.js）：proofreadNovel(liveNovelView) 的 chapterIndex 为传入数组（即未删章）下标
 const { proofreadNovel, summarizeIssues } = window.MojianProofreadTools || {};
@@ -314,13 +315,15 @@ function sanitizeNovels(raw) {
     notes: Array.isArray(n.notes) ? n.notes.filter(isObj) : []
   }));
 }
-function loadState() {
+function loadState(externalRaw) {
   let raw = null;
-  try { raw = localStorage.getItem(STORAGE_KEY); }
+  if (typeof externalRaw === "string") raw = externalRaw;
+  else try { raw = localStorage.getItem(STORAGE_KEY); }
   catch {
     corruptRecovery = { at: Date.now(), originalLength: 0, savedLength: 0, truncated: false, backupSaved: false, readFailed: true };
     return defaultState();
   }
+  if (typeof externalRaw !== "string") lastKnownStorageRaw = raw;
   if (!raw) return defaultState();
   try {
     const parsed = JSON.parse(raw);
@@ -357,6 +360,7 @@ function loadState() {
       inbox: Array.isArray(parsed.inbox) ? parsed.inbox : []
     };
   } catch {
+    if (typeof externalRaw === "string") return null; // 另一窗口写坏的数据：拒绝采纳/合并，本窗口稿件原样保留
     // 解析/结构损坏：先备份原始字符串再以默认状态启动，页面加载后明示（见 notifyCorruptRecovery）
     corruptRecovery = backupCorruptRaw(raw);
     return defaultState();
@@ -376,8 +380,21 @@ function saveState(immediate = false) {
     savePending = false;
     let serialized = "";
     try {
+      // 多窗口防覆盖：盘上已被别的窗口改过（与本窗口已知版本不同）时先合并
+      // 再写，绝不用本窗口旧状态整包覆盖另一窗口的新稿。正在编辑的章以
+      // 本窗口为准（mergeExternalState 口径），合并后明示用户。
+      const diskRaw = localStorage.getItem(STORAGE_KEY);
+      if (diskRaw && diskRaw !== lastKnownStorageRaw && mergeExternalState) {
+        const external = loadState(diskRaw);
+        if (external) {
+          state = mergeExternalState(state, external, { activeChapterId: state.activeChapterId });
+          showAlertBanner("multiTabMergeBanner",
+            "🪟 检测到另一个墨间窗口也修改了稿件，已自动合并两边内容（正在编辑的章以本窗口为准，另一窗口新建的书/章都保留）。若看到已删章节复活，删掉即可；建议只在一个窗口写作。");
+        }
+      }
       serialized = JSON.stringify(state);
       localStorage.setItem(STORAGE_KEY, serialized);
+      lastKnownStorageRaw = serialized;
     } catch (err) {
       // 配额溢出/隐私模式：绝不抛错打断写作，也绝不假装已保存——
       // 状态栏明示失败 + 横幅提醒先导出备份/清理历史快照，只提醒一次防刷屏。
@@ -943,8 +960,13 @@ function bindEditorModes() {
   editor._modesBound = true;
   editor.addEventListener("input", () => scheduleEditorModes(true));
   editor.addEventListener("scroll", () => { syncMirrorTransform(); captureEditorPositionSoon(); }, { passive: true });
-  editor.addEventListener("compositionstart", () => wrap.classList.add("composing"));
-  editor.addEventListener("compositionend", () => { wrap.classList.remove("composing"); scheduleEditorModes(true); });
+  editor.addEventListener("compositionstart", () => { editorComposing = true; wrap.classList.add("composing"); });
+  editor.addEventListener("compositionend", () => {
+    editorComposing = false;
+    wrap.classList.remove("composing");
+    scheduleEditorModes(true);
+    syncEditorAfterComposition(); // 上屏文本进撤销栈/计字数/落盘（组合中被守卫跳过）
+  });
   document.addEventListener("selectionchange", () => {
     if (document.activeElement !== editor) return;
     updateSelectionWordsDisplay();
@@ -3747,8 +3769,11 @@ function scheduleStatsRender() {
 // 撤销栈只属于当前章：切章时 clear(seed) 重置，避免跨章撤销。
 // touchChapter 只负责同步正文与今日字数、从不 push；push 由输入事件与各大改动入口显式调用，
 // 这样撤销/重做（先把 lastEditorWordCount 对齐再 touchChapter）不会把字数变化计入今日量。
-const undoStack = createUndoStack ? createUndoStack({ limit: 100, mergeWindowMs: 800 }) : null;
+// 合并窗口 800ms（停顿分步）+ 合并总时长上限 5 秒：一口气连打不停顿，
+// 也每约 5 秒自动分一步，一次撤销最多退几秒的量，绝不整段全没。
+const undoStack = createUndoStack ? createUndoStack({ limit: 100, mergeWindowMs: 800, maxMergeDurationMs: 5000 }) : null;
 let undoChapterId = null;
+let editorComposing = false; // 中文输入法组合中（拼音还没选词上屏）
 const autoSnapState = new Map(); // chapterId -> { time, words }，仅内存，不污染持久化结构
 function refreshUndoButtons() {
   const u = $("#btnUndo"), r = $("#btnRedo");
@@ -3771,11 +3796,30 @@ function seedUndo(chapter) {
   }
   refreshUndoButtons();
 }
-function pushUndo(type) {
+function pushUndo(type, meta) {
   if (!undoStack || undoChapterId !== state.activeChapterId) return;
   const editor = $("#editor");
-  undoStack.push({ value: editor.value, selectionStart: editor.selectionStart, selectionEnd: editor.selectionEnd }, { type });
+  undoStack.push({ value: editor.value, selectionStart: editor.selectionStart, selectionEnd: editor.selectionEnd },
+    { type, ...(meta || {}) });
   refreshUndoButtons();
+}
+/* 输入法上屏同步：组合期间 oninput 被守卫跳过（拼音不进撤销栈、不计
+   今日字数、不落盘），选词上屏（compositionend）后在这里把最终文本
+   同步一次。Chrome 在 compositionend 后还会补发 input（同状态 push 被
+   撤销栈忽略、touchChapter 字数增量为 0），Safari 先 input 后
+   compositionend 也靠这里兜底；组合被取消（Esc）时正文与章节一致则
+   什么都不做，不冒充一次修改。 */
+function syncEditorAfterComposition() {
+  const chapter = activeChapter();
+  if (!chapter) return;
+  if (editorShownChapterId && editorShownChapterId !== state.activeChapterId) return;
+  if ($("#editor").value === (chapter.content || "")) return;
+  const editor = $("#editor");
+  const caret = editor.selectionStart == null ? editor.value.length : editor.selectionStart;
+  const beforeCaret = editor.value.slice(Math.max(0, caret - 2), caret);
+  pushUndo("typing", { breakAfter: /[。！？!?…\n]$/.test(beforeCaret) });
+  touchChapter();
+  maybeAutoSnapshot();
 }
 function applyUndoRedo(dir) {
   if (!undoStack) return;
@@ -4476,7 +4520,10 @@ function novelForm(existing = null) {
   let coverColorTouched = !!existing;
   openModal(existing ? "作品设置" : "新建作品", `
     <label>书名<input id="fTitle" value="${esc(n.title)}" placeholder="例如：长安夜行"></label>
-    <label>类型<input id="fGenre" value="${esc(n.genre)}" placeholder="玄幻 / 都市 / 科幻 / 言情…"></label>
+    <div class="row">
+      <label style="flex:1">作者（笔名，可选）<input id="fAuthor" value="${esc(n.author || "")}" placeholder="导出 EPUB/DOCX 与封面上的署名"></label>
+      <label style="flex:1">类型<input id="fGenre" value="${esc(n.genre)}" placeholder="玄幻 / 都市 / 科幻 / 言情…"></label>
+    </div>
     <label>简介<textarea id="fIntro" rows="4" placeholder="一句话钩子 + 主角处境 + 核心冲突">${esc(n.intro)}</textarea></label>
     <div class="row">
       <label style="flex:1">状态<select id="fStatus">${["构思中", "连载中", "已完结", "暂停"].map(s => `<option ${s === n.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
@@ -4509,12 +4556,15 @@ function novelForm(existing = null) {
         const picked = pickPaletteByGenre(genre);
         if (picked && picked.bg) coverColor = picked.bg;
       }
+      const author = $("#fAuthor") ? $("#fAuthor").value.trim() : "";
       const data = { title, genre, intro: $("#fIntro").value.trim(), status: $("#fStatus").value, dailyGoal: Math.max(0, Number($("#fGoal").value) || 0), targetWords: Math.max(0, Math.floor(Number($("#fTargetWords").value) || 0)), deadlineDate: $("#fDeadline") ? $("#fDeadline").value : "", coverColor, coverStyle: $("#fCoverStyle").value, updatedAt: Date.now() };
+      if (author) data.author = author; // 空作者不写字段，旧数据形态不变；编辑时清空见下方 delete
       const defaultChapterTarget = $("#fDefaultChapterTarget")
         ? Math.max(0, Math.floor(Number($("#fDefaultChapterTarget").value) || 0)) : 0;
       if (defaultChapterTarget > 0) data.defaultChapterTarget = defaultChapterTarget;
       if (existing) {
         Object.assign(existing, data);
+        if (!author) delete existing.author; // 清空作者即取消署名
         if (!defaultChapterTarget) delete existing.defaultChapterTarget; // 清空即取消统一目标
         saveState(true); closeModal(); render();
       }
@@ -4530,7 +4580,7 @@ function novelForm(existing = null) {
     title: $("#fTitle").value.trim() || "未命名",
     genre: $("#fGenre").value.trim(),
     intro: $("#fIntro").value.trim(),
-    author: existing ? existing.author : "",
+    author: $("#fAuthor") ? $("#fAuthor").value.trim() : (existing ? existing.author : ""),
     coverColor: $("#fColor").value,
     coverStyle: $("#fCoverStyle").value
   });
@@ -4554,7 +4604,7 @@ function novelForm(existing = null) {
   });
   $("#fColor").oninput = () => { coverColorTouched = true; syncCoverForm(); };
   $("#fCoverStyle").onchange = syncCoverForm;
-  ["#fTitle", "#fIntro"].forEach(sel => { $(sel).oninput = syncCoverForm; });
+  ["#fTitle", "#fIntro", "#fAuthor"].forEach(sel => { if ($(sel)) $(sel).oninput = syncCoverForm; });
   $("#fGenre").oninput = () => {
     // 新建且未手动选色时，类型变化即时预览推荐配色（保存时同样按类型落盘）
     if (!existing && !coverColorTouched && pickPaletteByGenre) {
@@ -4690,6 +4740,11 @@ function settingsForm() {
 // data 可为文本、Uint8Array/ArrayBuffer（EPUB/DOCX）或现成的 Blob；
 // 传 Blob 且未指定 type 时保留 Blob 自带类型，文本未指定 type 时默认纯文本。
 function download(filename, data, type) {
+// .txt 统一补 UTF-8 BOM + CRLF，防 Windows/投稿后台按 ANSI 解码乱码；
+// JSON/Markdown/EPUB 等不碰（BOM 会让部分解析器报错）。
+if (typeof data === "string" && /\.txt$/i.test(String(filename || "")) && prepareTxtDownload) {
+data = prepareTxtDownload(data);
+}
 const blob = data instanceof Blob
 ? (type ? new Blob([data], { type }) : data)
 : new Blob([data], { type: type || "text/plain;charset=utf-8" });
@@ -4706,7 +4761,7 @@ touchChapter();
 const view = liveNovelView(novel); // 回收站章节不进任何导出
 if (kind === "json") { download(`${novel.title}-备份.json`, JSON.stringify({ app: "mojian-novel-writer", version: 1, exportedAt: new Date().toISOString(), novels: [view]}, null, 2), "application/json"); markBackedUp(); }
 else if (kind === "md") download(`${novel.title}.md`, novelToText(view, true), "text/markdown;charset=utf-8");
-else if (kind === "epub") download(`${novel.title}.epub`, buildEpub(view), "application/epub+zip");
+else if (kind === "epub") download(`${novel.title}.epub`, buildEpub(view, { coverSvg: coverSvgFor(view) }), "application/epub+zip");
 else if (kind === "docx") {
 try {
 if (!buildDocx) throw new Error("DOCX 模块未加载，请刷新页面后重试");
@@ -5415,7 +5470,10 @@ instruction ? "作者补充要求：" + instruction : ""
 return withStylePrompt(buildDeAiPrompt({ text: source, styleNote }));
 }
 const excerpt = (selected || editor.value.slice(-3000)).trim();
-const notes = novel.notes.slice(0, 20).map(n => `[${n.type || "设定"}] ${n.title}：${n.content}`).join("\n").slice(0, 4000);
+// 设定卡按置顶/与本章相关优先选取（新卡排最前，只取前 20 张会挤掉早期核心设定）
+const notes = selectAiNotesContext
+? selectAiNotesContext(novel.notes, { budgetChars: 4000, focusText: excerpt + "\n" + instruction + "\n" + (chapter ? chapter.title : "") })
+: "";
 const tasks = {
 continue: "请紧接下文自然续写约 600-1000 字，保持人称、时态、人物性格与文风一致，不要复述已有内容，结尾留一个小钩子。",
 expand: "请把下面这段扩写得更丰满：补动作、感官细节和心理活动，但不要改变事件走向与人物关系。",
@@ -5618,9 +5676,11 @@ $("#aiResult").value = "生成失败：" + aiFailureText(e) + "\n\n你仍可点�
 function insertAiResult(where) {
 const text = $("#aiResult").value.trim(); if (!text) return toast("先生成或粘贴一段 AI 结果");
 const editor = $("#editor");
-if (where === "append") editor.value = editor.value.replace(/\s*$/, "") + "\n\n" + text + "\n";
-else if (where === "replace" && editor.selectionEnd > editor.selectionStart)
-editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
+if (where === "replace" && editor.selectionEnd <= editor.selectionStart)
+return toast("先在正文里选中要替换的文字，再点「替换选中文字」");
+if (where === "append") editor.value = editor.value.trim()
+? editor.value.replace(/\s*$/, "") + "\n\n" + text + "\n"
+: text + "\n";
 else editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
 editor.focus(); pushUndo("ai-insert"); touchChapter(); toast("已插入正文");
 }
@@ -10924,12 +10984,21 @@ $$("[data-export-volume]").forEach(b => b.onclick = () => exportNovelWithVolumes
 const outlineInput = $("#chapterOutline"); if (outlineInput) outlineInput.oninput = touchChapter;
 const summaryInput = $("#chapterSummary"); if (summaryInput) summaryInput.oninput = touchChapter;
 $("#editor").oninput = e => {
+  // 输入法组合中（拼音未上屏）：字母串不是正文，不进撤销栈、不计今日
+  // 字数（拼音字母数远多于汉字，会把今日目标虚增数倍）、不自动保存；
+  // 上屏后由 compositionend 的 syncEditorAfterComposition 同步一次。
+  // editorComposing 标志兼容 Safari「先 input 后 compositionend」的顺序。
+  if (e.isComposing || editorComposing) return;
   const inputType = e.inputType || "";
   const bigJump = undoStack && undoStack.current
     && Math.abs($("#editor").value.length - undoStack.current.value.length) > 500;
   const type = /paste|drop/i.test(inputType) ? "paste"
     : inputType === "insertReplacementText" || bigJump ? "edit" : "typing";
-  pushUndo(type);
+  // 回车分段、句末标点是撤销边界：撤销退到上一句/段末，而不是靠停顿猜
+  const breakAfter = type === "typing" && (
+    inputType === "insertParagraph" || inputType === "insertLineBreak"
+    || (typeof e.data === "string" && /[\n。！？!?…]$/.test(e.data)));
+  pushUndo(type, breakAfter ? { breakAfter: true } : undefined);
   touchChapter();
   maybeAutoSnapshot();
 };
@@ -11085,11 +11154,38 @@ $("#btnAiReplace").onclick = () => insertAiResult("replace");
 // 切后台/锁屏/关页前把防抖中的修改立即落盘（手机上最常见的丢稿场景）
 const flushPendingSave = () => {
   captureEditorPosition(); // 关页/切后台前把最新光标/滚动位置记进 state
-  if (!savePending && !positionDirty) return;
-  if (savePending) { try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ } }
+  // 组合中切后台/关页：组合文本还没走自动保存，这里落盘防丢（长组合
+  // 整句都在组合串里，丢了比存下未上屏文本更伤）；回前台上屏同步时
+  // 正文已一致则不重复计字数。
+  if (!savePending && !positionDirty && !editorComposing) return;
+  if (savePending || editorComposing) { try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ } }
   saveState(true);
 };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPendingSave(); });
+// 多窗口同步：另一窗口保存后本窗口收到 storage 事件。本窗口无未落盘修改
+// 且没开弹窗时直接采纳新状态（含另一窗口的删除），保持当前书/章视图；
+// 有未落盘修改时不打断写作，保存前由 saveState 合并（见上），先提示一句。
+window.addEventListener("storage", e => {
+  if (e.key !== STORAGE_KEY || !e.newValue || e.newValue === lastKnownStorageRaw) return;
+  const modalOpen = !$("#modalBackdrop").hidden;
+  if (savePending || positionDirty || editorComposing || modalOpen) {
+    toast("另一窗口已修改稿件，本窗口保存时将自动合并，不会互相覆盖");
+    return;
+  }
+  const external = loadState(e.newValue);
+  if (!external) return;
+  const keepNovelId = state.activeNovelId, keepChapterId = state.activeChapterId;
+  state = external;
+  if (keepNovelId && state.novels.some(n => n.id === keepNovelId)) {
+    state.activeNovelId = keepNovelId;
+    const novel = state.novels.find(n => n.id === keepNovelId);
+    if (keepChapterId && novel.chapters.some(c => c.id === keepChapterId)) state.activeChapterId = keepChapterId;
+  }
+  lastKnownStorageRaw = e.newValue;
+  undoChapterId = null; // 正文可能已变，撤销栈重置避免撤到另一窗口之前的旧稿
+  render();
+  toast("已同步另一窗口的修改");
+});
 window.addEventListener("pagehide", flushPendingSave);
 window.addEventListener("beforeunload", flushPendingSave);
 $("#modalClose").onclick = closeModal;

@@ -156,6 +156,20 @@
     return head + blocks.join("\n");
   }
 
+
+  /*
+   * prepareTxtDownload(text) -> string
+   * TXT 导出编码兼容：补 UTF-8 BOM 并把换行统一为 CRLF。无 BOM 的
+   * UTF-8 中文 TXT 在 Windows 老记事本、部分投稿后台、微信/网盘预览
+   * 里会被按 ANSI(GBK) 解码成乱码，LF 换行在老记事本里挤成一行。
+   * 已有 BOM 不重复添加；导回墨间时导入层会去 BOM/归一换行，往返无损。
+   * 只用于 .txt 下载，JSON/Markdown 不走这里。
+   */
+  function prepareTxtDownload(text) {
+    const s = String(text == null ? "" : text).replace(/^\uFEFF/, "");
+    return "\uFEFF" + s.replace(/\r\n?/g, "\n").replace(/\n/g, "\r\n");
+  }
+
   /* ---------- 文本分析 ---------- */
   // 返回：字数、段落数、句子数、平均句长（字/句）、对话字数、对话占比（0~1）、最长段落字数。
   function analyzeText(text = "") {
@@ -441,14 +455,40 @@
     return `volume-${String(i + 1).padStart(4, "0")}.xhtml`;
   }
 
+  // 封面 SVG 校验：只接受本地生成的自包含 SVG。带脚本/事件/外链引用的
+  // 一律拒绝（宁可无封面，不把可执行/联网内容塞进导出的书里）。
+  function validCoverSvg(svg) {
+    if (typeof svg !== "string") return null;
+    const s = svg.trim();
+    if (!/^<svg[\s>]/.test(s) || !/<\/svg>\s*$/.test(s)) return null;
+    if (/<script|<foreignObject|javascript:|\son\w+\s*=|(?:href|src)\s*=\s*["']\s*(?:https?:|data:|file:|\/\/)/i.test(s)) return null;
+    return s;
+  }
+
+  // 类型 + 标签 -> dc:subject 列表：去空白、去重、封顶，畸形项跳过。
+  function epubSubjects(n) {
+    const out = [];
+    const seen = new Set();
+    const push = v => {
+      const s = typeof v === "string" ? v.trim() : "";
+      if (s && !seen.has(s) && out.length < 20) { seen.add(s); out.push(s); }
+    };
+    push(n.genre);
+    if (Array.isArray(n.tags)) n.tags.forEach(push);
+    return out;
+  }
+
   /*
    * buildEpub(novel, options?) -> Uint8Array
-   * novel: { title, intro?, author?, genre?, volumes?: [{ id, title, intro? }],
+   * novel: { title, intro?, author?, genre?, tags?, volumes?: [{ id, title, intro? }],
    *          chapters: [{ title, content, volumeId?, trashed? }] }
-   * options: { identifier?, language?, modified?（Date） }
+   * options: { identifier?, language?, modified?（Date）, coverSvg?（本地封面 SVG 字符串） }
    * 生成合法 EPUB 3：mimetype 第一个且不压缩、container.xml、content.opf、nav.xhtml、每章 xhtml、CSS。
    * 只导出未删章。无卷（或卷全为空）时结构与旧版一致；有卷时未分卷章在前，
    * 每卷在卷首插入卷标题页（含卷简介），nav 目录按「卷 → 章」嵌套。
+   * 元数据带作者（去空白）与类型/标签（dc:subject）；传入合法 coverSvg 时
+   * 封面图入包并标 cover-image、封面页排 spine 最前，阅读器书架能显示封面；
+   * 无封面或封面不合法时结构与旧版一致。
    */
   function buildEpub(novel, options = {}) {
     const n = novel || {};
@@ -490,15 +530,24 @@
 </container>
 `;
 
+    const coverSvg = validCoverSvg(options.coverSvg);
+    const author = typeof n.author === "string" ? n.author.trim() : "";
+    const subjects = epubSubjects(n);
+
     const entryId = entry => entry.kind === "volume" ? `vol-${entry.seq + 1}` : `chap-${entry.seq + 1}`;
     const entryFile = entry => entry.kind === "volume" ? volumeFileName(entry.seq) : chapterFileName(entry.seq);
     const manifestItems = [
       `<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`,
       `<item id="css" href="style.css" media-type="text/css"/>`,
+      ...(coverSvg ? [
+        `<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>`,
+        `<item id="cover-image" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/>`
+      ] : []),
       `<item id="titlepage" href="title.xhtml" media-type="application/xhtml+xml"/>`,
       ...sequence.map(entry => `<item id="${entryId(entry)}" href="${entryFile(entry)}" media-type="application/xhtml+xml"/>`)
     ].join("\n    ");
     const spineItems = [
+      ...(coverSvg ? [`<itemref idref="cover"/>`] : []),
       `<itemref idref="titlepage"/>`,
       ...sequence.map(entry => `<itemref idref="${entryId(entry)}"/>`)
     ].join("\n    ");
@@ -509,7 +558,7 @@
     <dc:identifier id="bookid">${escXml(identifier)}</dc:identifier>
     <dc:title>${escXml(title)}</dc:title>
     <dc:language>${escXml(language)}</dc:language>
-${n.author ? `    <dc:creator>${escXml(n.author)}</dc:creator>\n` : ""}${n.intro ? `    <dc:description>${escXml(n.intro)}</dc:description>\n` : ""}    <meta property="dcterms:modified">${modified}</meta>
+${author ? `    <dc:creator>${escXml(author)}</dc:creator>\n` : ""}${subjects.map(s => `    <dc:subject>${escXml(s)}</dc:subject>\n`).join("")}${n.intro ? `    <dc:description>${escXml(n.intro)}</dc:description>\n` : ""}${coverSvg ? `    <meta name="cover" content="cover-image"/>\n` : ""}    <meta property="dcterms:modified">${modified}</meta>
   </metadata>
   <manifest>
     ${manifestItems}
@@ -552,7 +601,7 @@ ${navItems.join("\n")}
 <body>
 <div class="titlepage">
 <h1>${escXml(title)}</h1>
-${n.author ? `<p class="author">${escXml(n.author)}</p>\n` : ""}${n.intro ? paragraphsToXhtml(n.intro) : ""}
+${author ? `<p class="author">${escXml(author)}</p>\n` : ""}${n.intro ? paragraphsToXhtml(n.intro) : ""}
 </div>
 </body>
 </html>
@@ -590,12 +639,27 @@ ${paragraphsToXhtml(entry.chapter.content)}
 </html>
 `;
 
+    const coverPage = coverSvg ? `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escXml(language)}" xml:lang="${escXml(language)}">
+<head><title>${escXml(title)} · 封面</title><link rel="stylesheet" type="text/css" href="style.css"/></head>
+<body>
+<section epub:type="cover" style="text-align:center">
+<img src="cover.svg" alt="《${escXml(title)}》封面" style="max-width:100%;height:auto"/>
+</section>
+</body>
+</html>
+` : "";
+
     const files = [
       { name: "mimetype", data: "application/epub+zip" },
       { name: "META-INF/container.xml", data: containerXml },
       { name: "OEBPS/content.opf", data: opf },
       { name: "OEBPS/nav.xhtml", data: nav },
       { name: "OEBPS/style.css", data: css },
+      ...(coverSvg ? [
+        { name: "OEBPS/cover.xhtml", data: coverPage },
+        { name: "OEBPS/cover.svg", data: coverSvg }
+      ] : []),
       { name: "OEBPS/title.xhtml", data: titlePage },
       ...sequence.map(entry => ({ name: `OEBPS/${entryFile(entry)}`, data: entryXhtml(entry) }))
     ];
@@ -607,6 +671,7 @@ ${paragraphsToXhtml(entry.chapter.content)}
     splitChaptersWithVolumes,
     isVolumeTitle,
     novelToText,
+    prepareTxtDownload,
     analyzeText,
     countMatches,
     findReplace,

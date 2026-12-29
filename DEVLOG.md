@@ -3,6 +3,41 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2026-12-28 每小时轮次 · 传支柱：EPUB 封面+元数据、DOCX 文档属性、作者栏（sw v51，含 v47–v50 一并发布）
+- 对齐：线上 sw v46，本地 v50（v47 写/v48 传/v49 创/v50 写推送连续被服务重启打断积压）；本轮传支柱做完合并 v51 一并推。
+- 审计：EPUB 无封面（阅读器书架空白）、genre/tags 不进 dc:subject、author 不去空白；DOCX 无 docProps/core.xml（Word 属性全空）；作品表单无作者栏，封面提示写「书名/类型/简介/作者」却无处填，author 只能导入带入——传出去的成品没封面没署名。
+- 实现：core buildEpub 新增 options.coverSvg（validCoverSvg 只收自包含 SVG，脚本/事件/外链拒绝）入包 cover.svg+cover.xhtml、manifest properties=cover-image、meta name=cover、spine 最前；dc:creator 去空白、genre+tags 去重进 dc:subject（封顶 20）；无/坏封面结构与旧版一致。docx 新增 buildCorePropsXml（标题/作者/简介/类型/keywords/created/modified，非法时间不写）+ content-types/rels 登记。app 作品表单加 fAuthor（保存/清空 delete/封面预览即时），EPUB 导出传 coverSvgFor(view)。本地数据结构不变。
+- 门禁：tests/export-metadata.test.js 7 项先红 6 项后绿；sw 版本断言 v50→v51 六处；全量 1286/1286；Python 独立解 EPUB/DOCX 全部 XML 良构；jsdom 真实加载走打开测试书→作品设置填作者保存落盘→EPUB 捕获 Blob（封面/creator/subject 齐）→DOCX 捕获（core.xml 署名/类型/简介齐）→删测试书，零页面错误（verify-export-metadata-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测与各阅读器封面显示待推送后。
+- 下一轮轮换「创」支柱。
+
+## 2026-12-28 每小时轮次 · 写支柱：多窗口防互相覆盖（sw v50，含 v47/v48/v49 一并发布）
+- 对齐：线上 sw v46，本地 v49（v47 写/v48 传/v49 创推送连续被服务重启打断积压）；本轮写支柱做完合并 v50 一并推。
+- 审计：整包 state 单 key 存 localStorage，无 storage 事件监听、保存前不核对盘上版本；PWA+浏览器或双标签同开，后保存旧窗口整包覆盖另一窗口新章，静默丢稿——防丢稿支柱的真实缺口。
+- 实现：history-tools 新增纯函数 mergeExternalState（作品/章节/设定卡/收件箱按 id 并集、同章 updatedAt 新者胜、正在编辑章本窗口胜、daily 逐日取大、active/settings/ai 本窗口为准、畸形外部按空）；app 记录 lastKnownStorageRaw（加载+每次成功落盘更新），saveState 写前比对盘上原文、被另一窗口改过先合并再写并横幅明示；storage 事件：本窗口干净且无弹窗时采纳外部状态（删除照常生效、保持书/章视图、撤销栈重置），脏时只提示、保存时合并；外部数据损坏 loadState(externalRaw) 返回 null 拒绝采纳。本地数据结构不变。
+- 门禁：tests/writing-multitab.test.js 8 项先红后绿；sw 版本断言 v49→v50 四处；全量 1279/1279；jsdom 真实加载走打开测试书→另一窗口加章 storage 事件采纳且仍停当前章→本窗口打字未落盘时另一窗口建新书→防抖保存合并（两书都在盘、当前章本窗口胜、另一窗口章保留、横幅出现），零页面错误（verify-multitab-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器双窗口与线上复测待推送后。
+- 下一轮轮换「传」支柱。
+
+## 2026-12-27 每小时轮次 · 创支柱：AI 设定卡上下文按置顶/相关性选取（sw v49，含 v47/v48 一并发布）
+- 对齐：线上 sw v46，本地 v48（v47 写支柱+v48 传支柱推送多次被服务重启打断未上线）；本轮创支柱做完合并为 v49 一并推。
+- 审计：buildAiPrompt 设定卡取 novel.notes.slice(0,20)——新卡 unshift 排最前，早期核心设定越写越被挤出；置顶（note.pinned）不优先；join 后 slice(0,4000) 把卡截一半不说明。chat-tools cardSections 同样 slice 前 60 忽略置顶（全书检查 buildAiCheckPrompt 已有类型优先级+预算+省略说明，不动）。insertAiResult 点「替换选中」无选区时静默改插入光标处；追加空章留开头空行。
+- 实现：ai-tools.js 新增纯函数 selectAiNotesContext（置顶 > 标题/别名命中 focusText（正文节选+补充要求+章名）> 类型优先级人物/世界观/伏笔/大纲/地点/势力 > 原序；单卡 600 字封顶带…；预算 4000 装不下明示张数并要求不臆测；畸形卡过滤）；app.js 接线；chat-tools 置顶优先排序后再 slice；insertAiResult 两处守卫。本地数据结构不变。
+- 门禁：tests/ai-notes-context.test.js 8 项先红后绿；sw 版本断言 v48→v49 四处；全量 1271/1271；jsdom 真实加载全部脚本走打开种子书（26 卡，置顶/相关卡排最后）→复制提示词（置顶+相关入选、省略张数明示）→替换无选区拦截→空章追加无空行，零页面错误（verify-ai-notes-jsdom.mjs，jsdom 重装于 /tmp/mojian-jsdom）。真浏览器线上复测与真实免费 Key 未验证。
+- 下一轮轮换「写」支柱。
+
+## 2026-12-27 每小时轮次 · 传支柱：TXT 导出编码兼容（sw v48，含 v47 一并发布）
+- 对齐：线上 sw v46，本地 v47（上轮写支柱推送四次被服务重启打断、未上线）；本轮传支柱做完合并为 v48 一并推。
+- 审计：导入层已能识别 UTF-8/UTF-16/GBK 防乱码，但导出层所有 .txt 都是无 BOM 的 UTF-8 + LF：Windows 老记事本/部分投稿后台/微信网盘预览按 ANSI(GBK) 解码即乱码，LF 在老记事本挤成一行——传出去的文件在别人手里打不开等于没传。
+- 实现：core.js 新增纯函数 prepareTxtDownload（补 UTF-8 BOM、换行统一 CRLF、已有 BOM 不重复、孤立 CR 归一）；app.js download() 中央入口只对 .txt 字符串应用，JSON/Markdown/EPUB/DOCX/ICS/SVG 不碰（BOM 会让部分 JSON 解析器报错）；本地数据结构不变，导出的 TXT 导回墨间导入层去 BOM/归一换行、切章往返无损。
+- 门禁：tests/export-txt-encoding.test.js 5 项先红后绿（纯函数/往返切章/app 接线/sw 版本）；sw 版本断言 v47→v48 三处；全量 1263/1263；jsdom 真实加载全部脚本走打开测试书→点 TXT 导出捕获 Blob（首三字节 EF BB BF、全 CRLF 无裸 LF、章节齐全）→JSON 导出无 BOM 且可解析→Markdown 无 BOM，零页面错误（verify-txt-encoding-jsdom.mjs）。
+- 下一轮轮换「创」支柱。
+
+## 2026-12-27 每小时轮次 · 写支柱：撤销粒度 + 中文输入法组合守卫（sw v47）
+- 对齐：线上 sw v46 = 本地 v46；上一轮创支柱，本轮轮换写。
+- 审计：① 撤销栈 createUndoStack 只传 mergeWindowMs 800、没接 history-tools 早已支持的 maxMergeDurationMs，连续打字不停顿则合并无上限，一次撤销整段全没；句末/段末无撤销边界。② 编辑器 oninput 不判 isComposing：拼音组合串进撤销栈（选词慢 >800ms 时撤销恢复出拼音）、touchChapter 按字母数计今日字数（拼音字母 >> 汉字，今日目标虚增数倍）、自动保存把拼音落盘。
+- 实现：app.js 撤销栈加 maxMergeDurationMs 5000；history-tools 新增 meta.breakAfter（本次照常合并/入栈、下一次 typing 另起一步），app 在回车分段（insertParagraph/insertLineBreak）与句末标点时传 breakAfter；editorComposing 标志 + oninput 守卫（e.isComposing 或标志，兼容 Safari 先 input 后 compositionend），组合中不 pushUndo/不 touchChapter；compositionend 走 syncEditorAfterComposition 同步一次（正文与章节一致则跳过，取消组合不冒充修改；Chrome 补发 input 同状态被撤销栈忽略、字数增量 0）；flushPendingSave 把 editorComposing 纳入落盘条件，长组合切后台/关页不丢。本地数据结构不变。
+- 门禁：tests/writing-undo-ime.test.js 8 项先红 7 项后绿（合并上限纯函数本已支持、缺的是 app 接线）；mobile-stability flush 断言随新语义更新、sw 版本断言 v46→v47 三处；全量 1258/1258；jsdom 真实加载全部脚本走打开测试书→拼音组合 11 字母（不落盘、今日字数 0）→上屏「你好世界。」（落盘、今日字数 5 不是 11）→第二句→撤销只退第二句→重做→回车分段+新段→撤销只退新段→回书架，零页面错误（verify-undo-ime-jsdom.mjs）。真浏览器线上复测与真实输入法/手机未验证。
+- 下一轮轮换「传」支柱。
+
 ## 2026-12-26 每小时轮次 · 创支柱：AI 生成错误人话化 + 超时 + 返回健壮性（sw v46，含 v44/v45 一并发布）
 - 对齐：线上 sw v43，本地 v45（写/传两轮推送均被服务重启中断）；本轮创支柱做完合并为 v46 一并推。
 - 审计：v43 错误人话化只覆盖「测试连接」；三条真实生成路径（runAi/runPlanAi/sendChatMessage）各自裸 fetch：原始英文报错直出且可能回显 Key、无超时永久卡「生成中」、Base URL 带完整 /chat/completions 时重复拼接 404、content 为数组 parts 时 .trim() 崩溃、思考型模型只回 reasoning_content 报「没有返回文本」、finish_reason=length 截断无提示半截当完整。

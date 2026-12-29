@@ -1020,6 +1020,56 @@
   // 生成请求超时：免费接口排队慢，但不能无限挂起让按钮永远「生成中」。
   const AI_REQUEST_TIMEOUT_MS = 180000;
 
+  /* 设定卡上下文选取：新卡在存储里排最前（unshift），只取前 N 张会把
+     早期核心设定（主角/世界观）越写越挤出提示词，置顶也白置。按
+     置顶 > 标题/别名出现在本章正文或补充要求里（相关）> 类型优先级
+     排序，单卡封顶带省略号，预算内装不下的卡明示张数，不硬截一半。
+     options: { budgetChars=4000, perCardChars=600, focusText="" } */
+  const AI_NOTE_TYPE_ORDER = ["人物", "世界观", "伏笔", "大纲", "地点", "势力"];
+  function selectAiNotesContext(notes, options) {
+    const opts = options && typeof options === "object" ? options : {};
+    const budget = Math.max(200, Math.floor(Number(opts.budgetChars)) || 4000);
+    const perCard = Math.max(60, Math.floor(Number(opts.perCardChars)) || 600);
+    const focus = toStr(opts.focusText);
+    const list = (Array.isArray(notes) ? notes : [])
+      .filter(n => n && typeof n === "object" && (toStr(n.title).trim() || toStr(n.content).trim()));
+    if (!list.length) return "";
+    const relevant = n => {
+      if (!focus) return false;
+      const names = toStr(n.title).split(/[/／、,，·\s]+/).map(s => s.trim()).filter(s => s.length >= 2);
+      const aliasLine = toStr(n.content).match(/别名[:：]([^\n]+)/);
+      if (aliasLine) names.push(...aliasLine[1].split(/[/／、,，·\s]+/).map(s => s.trim()).filter(s => s.length >= 2));
+      return names.some(name => focus.includes(name));
+    };
+    const typeRank = n => {
+      const i = AI_NOTE_TYPE_ORDER.indexOf(toStr(n.type).trim());
+      return i < 0 ? AI_NOTE_TYPE_ORDER.length : i;
+    };
+    const sorted = list.map((n, i) => ({ n, i }))
+      .sort((a, b) =>
+        (b.n.pinned ? 1 : 0) - (a.n.pinned ? 1 : 0) ||
+        (relevant(b.n) ? 1 : 0) - (relevant(a.n) ? 1 : 0) ||
+        typeRank(a.n) - typeRank(b.n) ||
+        a.i - b.i)
+      .map(x => x.n);
+    const lines = [];
+    let used = 0, omitted = 0;
+    for (const n of sorted) {
+      const title = toStr(n.title).trim() || "（无标题）";
+      let body = toStr(n.content).trim();
+      if (body.length > perCard) body = body.slice(0, perCard).trimEnd() + "…";
+      const line = "[" + (toStr(n.type).trim() || "设定") + "] " + title + (body ? "：" + body : "");
+      const extra = line.length + (lines.length ? 1 : 0);
+      // 预留省略说明的位置，避免说明本身把总长顶过预算
+      if (used + extra > budget - 40 && lines.length) { omitted++; continue; }
+      if (used + extra > budget) { omitted++; continue; }
+      lines.push(line);
+      used += extra;
+    }
+    if (omitted) lines.push("（另有 " + omitted + " 张设定卡因长度上限未附上，不要臆测其内容）");
+    return lines.join("\n");
+  }
+
   /** Base URL -> chat completions 端点。用户粘贴完整端点时不重复拼接。 */
   function aiChatUrl(baseUrl) {
     const base = toStr(baseUrl).trim().replace(/\/+$/, "");
@@ -1087,6 +1137,7 @@
     aiChatUrl,
     extractAiText,
     formatAiError,
+    selectAiNotesContext,
     AI_REQUEST_TIMEOUT_MS,
     TOKEN_ESTIMATE_NOTE,
     MESSAGE_OVERHEAD_TOKENS,

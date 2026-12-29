@@ -9,8 +9,11 @@
  *                                  章不带 volumeId，旧调用只读 title/chapters 不受影响）
  *                                  支持 store / deflate 两种 ZIP 条目压缩方式。
  *
- * novel 结构：{ title, intro, volumes?: [{ id, title, intro? }],
+ * novel 结构：{ title, intro, author?, genre?, tags?, createdAt?, updatedAt?,
+ *               volumes?: [{ id, title, intro? }],
  *               chapters: [{ title, content, volumeId?, trashed? }] }
+ * 导出带 docProps/core.xml 文档属性（标题/作者/简介/类型/标签/时间），
+ * Word 与投稿后台能读到署名与简介，不再是空白属性。
  * 导出只含未删章；有卷时卷名 Heading1、章名 Heading2（未分卷章在前、空卷省略、
  * 孤儿 volumeId 按未分卷），无卷时与旧版一致。
  * 正文 content 以空行分段，段内单个换行保留为 w:br。
@@ -175,12 +178,55 @@
     '<Default Extension="xml" ContentType="application/xml"/>' +
     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
     '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
     '</Types>';
 
   var RELS_XML = XML_DECL +
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
     '</Relationships>';
+
+  // 文档属性（Word「文件 > 信息」与投稿后台读取）：标题/作者/简介/类型/标签/时间。
+  // 缺字段就不写对应元素；时间只接受可解析的毫秒时间戳，非法值不写（不产出 Invalid Date）。
+  function isoTime(v) {
+    var t = typeof v === 'number' && isFinite(v) && v > 0 ? new Date(v) : null;
+    return t && isFinite(t.getTime()) ? t.toISOString().replace(/\.\d{3}Z$/, 'Z') : '';
+  }
+  function cleanMetaList(values) {
+    var out = [], seen = Object.create(null);
+    (Array.isArray(values) ? values : []).forEach(function (v) {
+      var s = typeof v === 'string' ? v.trim() : '';
+      if (s && !seen[s] && out.length < 20) { seen[s] = true; out.push(s); }
+    });
+    return out;
+  }
+  function buildCorePropsXml(novel) {
+    var book = novel || {};
+    var title = String(book.title == null ? '' : book.title).trim() || '未命名';
+    var author = typeof book.author === 'string' ? book.author.trim() : '';
+    var intro = typeof book.intro === 'string' ? book.intro.trim() : '';
+    var genre = typeof book.genre === 'string' ? book.genre.trim() : '';
+    var keywords = cleanMetaList([].concat(
+      Array.isArray(book.tags) ? book.tags : [], genre ? [genre] : []));
+    var created = isoTime(book.createdAt);
+    var modified = isoTime(book.updatedAt);
+    return XML_DECL +
+      '<cp:coreProperties' +
+      ' xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"' +
+      ' xmlns:dc="http://purl.org/dc/elements/1.1/"' +
+      ' xmlns:dcterms="http://purl.org/dc/terms/"' +
+      ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+      '<dc:title>' + escapeXml(title) + '</dc:title>' +
+      (genre ? '<dc:subject>' + escapeXml(genre) + '</dc:subject>' : '') +
+      (author ? '<dc:creator>' + escapeXml(author) + '</dc:creator>' +
+        '<cp:lastModifiedBy>' + escapeXml(author) + '</cp:lastModifiedBy>' : '') +
+      (keywords.length ? '<cp:keywords>' + escapeXml(keywords.join('; ')) + '</cp:keywords>' : '') +
+      (intro ? '<dc:description>' + escapeXml(intro) + '</dc:description>' : '') +
+      (created ? '<dcterms:created xsi:type="dcterms:W3CDTF">' + created + '</dcterms:created>' : '') +
+      (modified ? '<dcterms:modified xsi:type="dcterms:W3CDTF">' + modified + '</dcterms:modified>' : '') +
+      '</cp:coreProperties>';
+  }
 
   var DOCUMENT_RELS_XML = XML_DECL +
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
@@ -336,6 +382,7 @@
     return buildZipStore([
       { name: '[Content_Types].xml', data: utf8Encode(CONTENT_TYPES_XML) },
       { name: '_rels/.rels', data: utf8Encode(RELS_XML) },
+      { name: 'docProps/core.xml', data: utf8Encode(buildCorePropsXml(novel)) },
       { name: 'word/document.xml', data: utf8Encode(buildDocumentXml(novel)) },
       { name: 'word/styles.xml', data: utf8Encode(STYLES_XML) },
       { name: 'word/_rels/document.xml.rels', data: utf8Encode(DOCUMENT_RELS_XML) }

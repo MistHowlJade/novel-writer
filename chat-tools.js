@@ -236,7 +236,8 @@ function cardSections(novel, perCardChars, maxCards) {
 const notes = novel && Array.isArray(novel.notes)? novel.notes.filter(n => n && (n.title || n.content)): [];
 if (!notes.length) return "";
 const groups = new Map();
-for (const n of notes.slice(0, maxCards)) {
+const ordered = notes.map((n, i) => ({ n, i })).sort((a, b) => (b.n.pinned ? 1 : 0) - (a.n.pinned ? 1 : 0) || a.i - b.i).map(x => x.n);
+for (const n of ordered.slice(0, maxCards)) {
 const type = toStr(n.type).trim() || "设定";
 if (!groups.has(type)) groups.set(type, []);
 groups.get(type).push(n);
