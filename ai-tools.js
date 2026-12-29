@@ -715,6 +715,34 @@
     return { title, content: out.join("\n")};
   }
 
+  /* AI 结果落正文前的净化（插入光标处/追加章末/替换选中共用）：
+     只剥代码围栏、前言客套、正文标签与结尾说明，标题/列表/场景分隔
+     （***）与正文逐字保留——大纲、起名类结果同样走插入按钮，不能
+     用 parseAiChapter 的章名启发式去吃它们。纯客套返回空串。 */
+  function cleanAiInsertText(text) {
+    const raw = toStr(text).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    if (!raw.trim()) return "";
+    let lines = raw.split("\n").map(l => l.replace(/\s+$/, ""));
+    // 代码围栏行（``` 或 ```语言）对小说正文永不合法，整行剥掉；
+    // 只剥围栏行本身，围栏内的正文保留。
+    lines = lines.filter(l => !/^```[^\s`]*\s*$/.test(l.trim()));
+    while (lines.length && (!lines[0].trim() || isPreambleLine(lines[0]) || isLabelLine(lines[0]))) {
+      lines.shift();
+    }
+    while (lines.length) {
+      const last = lines[lines.length - 1];
+      if (!last.trim() || isTrailingLine(last)) lines.pop();
+      else break;
+    }
+    const out = [];
+    for (const line of lines) {
+      if (!line.trim() && (out.length === 0 || out[out.length - 1] === "")) continue;
+      out.push(line.trim() ? line : "");
+    }
+    while (out.length && out[out.length - 1] === "") out.pop();
+    return out.join("\n");
+  }
+
   /* ================================================================
    * 5. 文风指纹
    *
@@ -1129,6 +1157,7 @@
     fitsContext,
     trimContext,
     parseAiChapter,
+    cleanAiInsertText,
     styleFingerprint,
     buildStylePrompt,
     AI_PROVIDER_PRESETS,

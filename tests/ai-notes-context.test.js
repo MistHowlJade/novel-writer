@@ -74,7 +74,7 @@ test("insertAiResult：替换选中但无选区时不静默改成插入，空章
   assert.match(fn, /editor\.value\.trim\(\)/);
 });
 
-test("离线缓存版本升至 v51", () => {
+test("离线缓存版本升至 v52", () => {
   const sw = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8");
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v51";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v52";/);
 });

@@ -32,7 +32,7 @@ const { buildPrintableHtml, buildShareCardData, renderShareCardSvg, estimateRead
 const { parseMarkdownNovel, parseHtmlNovel, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
 // 大纲工具（outline-tools.js）：覆盖率/每章目标/场景卡/大纲提示词；AI 工具（ai-tools.js）：模板/token 粗估/整章解析/文风
 const { outlineCoverage, chapterTargets, sceneCardsFromChapter, buildOutlinePrompt } = window.MojianOutlineTools || {};
-const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
+const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, cleanAiInsertText, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
 const { shouldShowOnboarding, ONBOARDING_STEPS, ONBOARDING_SEEN_KEY } = window.MojianOnboardingTools || {};
 // 本地校对（proofread-tools.js）：proofreadNovel(liveNovelView) 的 chapterIndex 为传入数组（即未删章）下标
 const { proofreadNovel, summarizeIssues } = window.MojianProofreadTools || {};
@@ -5591,9 +5591,24 @@ sel.innerHTML = categories.map(cat =>
 sel.onchange = renderAiTemplateVars;
 renderAiTemplateVars();
 }
+/* AI 结果框状态：生成失败/未配置引导文字不是正文，标记后拒绝插入与
+   解析为新章，避免把报错文字插进稿子；用户手动改动结果框即解除标记
+   （改过的内容视为用户自己的）。状态只存 DOM dataset，不进本地数据。 */
+function setAiResult(text, kind) {
+const el = $("#aiResult"); el.value = text; el.dataset.kind = kind || "ok";
+}
+function aiResultBlocked() {
+const kind = $("#aiResult").dataset.kind;
+if (kind !== "error" && kind !== "guide") return false;
+toast(kind === "error"
+  ? "结果框里是生成失败的说明，不能插入正文。先重新生成，或把结果改成你自己的文字再插入"
+  : "结果框里是未配置 AI 的引导说明，不能插入正文。先生成或粘贴一段结果");
+return true;
+}
 /* AI 结果解析为新章：预览标题/字数确认后新建章节并打开，不覆盖本章。 */
 function parseAiResultAsChapter() {
 const novel = activeNovel(); if (!novel) return;
+if (aiResultBlocked()) return;
 const raw = $("#aiResult").value.trim();
 if (!raw) return toast("先生成或粘贴一段 AI 结果");
 const parsed = parseAiChapter ? parseAiChapter(raw) : { title: "", content: raw };
@@ -5660,21 +5675,26 @@ async function runAi() {
 const prompt = buildAiPrompt();
 updateAiTokenEstimate(prompt);
 if (!aiConfigured()) {
-$("#aiResult").value = "尚未配置 AI 接口。\n\n你可以点「复制提示词」，粘贴到任意 AI 对话工具生成，再把结果粘回这里插入正文；或点「配置 AI」填入接口后直接生成。";
+setAiResult("尚未配置 AI 接口。\n\n你可以点「复制提示词」，粘贴到任意 AI 对话工具生成，再把结果粘回这里插入正文；或点「配置 AI」填入接口后直接生成。", "guide");
 toast("尚未配置 AI，已为你准备好提示词");
 return;
 }
 const btn = $("#btnAiRun"); btn.disabled = true; btn.textContent = "生成中…";
 try {
 const out = await fetchAiChatText({ model: state.ai.model, messages: [{ role: "user", content: prompt }], temperature: 0.8 });
-$("#aiResult").value = out.text;
+setAiResult(out.text, "ok");
 toast(out.truncated ? "AI 输出达到长度上限被截断，结果可能不完整，插入前请检查结尾" : "AI 生成完成");
 } catch (e) {
-$("#aiResult").value = "生成失败：" + aiFailureText(e) + "\n\n你仍可点「复制提示词」到 AI 工具里生成，再把结果粘回这里插入正文。";
+setAiResult("生成失败：" + aiFailureText(e) + "\n\n你仍可点「复制提示词」到 AI 工具里生成，再把结果粘回这里插入正文。", "error");
 } finally { btn.disabled = false; btn.textContent = "生成";}
 }
 function insertAiResult(where) {
-const text = $("#aiResult").value.trim(); if (!text) return toast("先生成或粘贴一段 AI 结果");
+if (aiResultBlocked()) return;
+// 落正文前净化：代码围栏/前言客套/结尾说明不进稿子，标题列表保留
+const rawText = $("#aiResult").value.trim();
+const text = cleanAiInsertText ? cleanAiInsertText(rawText) : rawText;
+if (!rawText) return toast("先生成或粘贴一段 AI 结果");
+if (!text) return toast("结果里只有客套话、没有可插入的正文，未插入");
 const editor = $("#editor");
 if (where === "replace" && editor.selectionEnd <= editor.selectionStart)
 return toast("先在正文里选中要替换的文字，再点「替换选中文字」");
@@ -5682,7 +5702,8 @@ if (where === "append") editor.value = editor.value.trim()
 ? editor.value.replace(/\s*$/, "") + "\n\n" + text + "\n"
 : text + "\n";
 else editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
-editor.focus(); pushUndo("ai-insert"); touchChapter(); toast("已插入正文");
+editor.focus(); pushUndo("ai-insert"); touchChapter();
+toast(text !== rawText ? "已插入正文（已自动去掉代码围栏/客套话）" : "已插入正文");
 }
 async function copyText(text, msg) {
 try { await navigator.clipboard.writeText(text); toast(msg);}
@@ -11147,6 +11168,7 @@ updateTemplateMissing();
 copyText(rendered.text, rendered.missing.length ? `已复制，还缺变量：${rendered.missing.join("、")}` : "模板提示词已复制");
 };
 initAiTemplates();
+$("#aiResult").addEventListener("input", () => { delete $("#aiResult").dataset.kind; });
 $("#btnAiCopyResult").onclick = () => copyText($("#aiResult").value, "AI 结果已复制");
 $("#btnAiInsertCursor").onclick = () => insertAiResult("cursor");
 $("#btnAiAppend").onclick = () => insertAiResult("append");
