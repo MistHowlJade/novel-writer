@@ -46,13 +46,13 @@ test("app 接线：插入走净化，失败/引导文本标记后拒绝插入与
   assert.match(appSrc, /function setAiResult\(/);
   assert.match(appSrc, /aiResultBlocked\(\)/);
   // 三处写入结果框都经 setAiResult 标明状态（ok/guide/error）
-  assert.match(appSrc, /setAiResult\(.*?"guide"\)/s);
-  assert.match(appSrc, /setAiResult\(.*?"error"\)/s);
-  assert.match(appSrc, /setAiResult\(out\.text, "ok"\)/);
+  assert.match(appSrc, /setAiResult\(.*?"guide", origin\)/s);
+  assert.match(appSrc, /setAiResult\(.*?"error", origin\)/s);
+  assert.match(appSrc, /setAiResult\(out\.text, "ok", origin\)/);
   // 用户手动改结果框解除标记
   assert.match(appSrc, /#aiResult"\)\.addEventListener\("input"/);
 });
 
-test("离线缓存版本升至 v52", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v52";/);
+test("离线缓存版本升至 v55", () => {
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v55";/);
 });

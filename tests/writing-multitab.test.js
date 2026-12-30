@@ -90,7 +90,7 @@ test("app 接线：监听 storage 事件且保存前核对盘上版本", () => {
   assert.match(app, /lastKnownStorageRaw/, "应记录本窗口已知的盘上版本用于比对");
 });
 
-test("离线缓存版本升至 v52", () => {
+test("离线缓存版本升至 v55", () => {
   const sw = fs.readFileSync(path.join(DIR, "sw.js"), "utf8");
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v52";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v55";/);
 });

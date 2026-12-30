@@ -32,7 +32,7 @@ const { buildPrintableHtml, buildShareCardData, renderShareCardSvg, estimateRead
 const { parseMarkdownNovel, parseHtmlNovel, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
 // 大纲工具（outline-tools.js）：覆盖率/每章目标/场景卡/大纲提示词；AI 工具（ai-tools.js）：模板/token 粗估/整章解析/文风
 const { outlineCoverage, chapterTargets, sceneCardsFromChapter, buildOutlinePrompt } = window.MojianOutlineTools || {};
-const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, cleanAiInsertText, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
+const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, cleanAiInsertText, aiOriginCheck, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
 const { shouldShowOnboarding, ONBOARDING_STEPS, ONBOARDING_SEEN_KEY } = window.MojianOnboardingTools || {};
 // 本地校对（proofread-tools.js）：proofreadNovel(liveNovelView) 的 chapterIndex 为传入数组（即未删章）下标
 const { proofreadNovel, summarizeIssues } = window.MojianProofreadTools || {};
@@ -497,8 +497,9 @@ function notifyCorruptRecovery() {
 }
 function activeNovel() { return state.novels.find(n => n.id === state.activeNovelId) || null; }
 /* 章节回收站：chapter.trashed=true 为已删（旧数据无此字段=未删，兼容新增）。
-   回收站章节不计入字数/搜索/导出/洞察/AI 上下文：所有引用处统一走 liveChapters，
-   需整书对象的纯函数（导出/洞察/AI 检查/打印/分享/阅读时长）传 liveNovelView 浅拷贝。 */
+   回收站章节不计入字数/搜索/投稿导出/洞察/AI 上下文：引用处统一走 liveChapters，
+   需整书对象的纯函数（导出/洞察/AI 检查/打印/分享/阅读时长）传 liveNovelView 浅拷贝。
+   例外：JSON 备份（整库/单本）是备份不是投稿，整本带走含回收站章。 */
 const isTrashed = c => !!(c && c.trashed);
 function liveChapters(n) { return (n && Array.isArray(n.chapters) ? n.chapters : []).filter(c => !isTrashed(c)); }
 function trashedChapters(n) { return (n && Array.isArray(n.chapters) ? n.chapters : []).filter(isTrashed); }
@@ -556,9 +557,12 @@ function markBackedUp() {
   saveState(true); renderBackupBanner();
 }
 function exportAllBackup() {
-  download("墨间-全部作品备份.json", JSON.stringify({ app: "mojian-novel-writer", version: 1, exportedAt: new Date().toISOString(), novels: state.novels.map(liveNovelView), inbox: inboxItems() }, null, 2), "application/json");
+  // JSON 是备份不是投稿导出：整本带走（含回收站章与 trashed 标记），
+  // 恢复后回收站原样回来；此前走 liveNovelView 静默剔除回收站章。
+  const trashedCount = state.novels.reduce((s, n) => s + trashedChapters(n).length, 0);
+  download("墨间-全部作品备份.json", JSON.stringify({ app: "mojian-novel-writer", version: 1, exportedAt: new Date().toISOString(), novels: state.novels, inbox: inboxItems() }, null, 2), "application/json");
   markBackedUp();
-  toast("全部备份已导出（不含 API Key）");
+  toast(`全部备份已导出（不含 API Key${trashedCount ? `，含回收站 ${trashedCount} 章` : ""}）`);
 }
 /* ---------- 新手引导 ---------- */
 let onboardingForceShow = false;
@@ -634,7 +638,8 @@ function renderShelf() {
       if (key) { try { localStorage.removeItem(key); } catch { /* 忽略 */ } }
     }
     if (state.conversations) delete state.conversations[b.dataset.deleteNovel];
-    if (chatState.novelId === b.dataset.deleteNovel) { chatState.novelId = null; chatState.conv = null; }
+    delete aiResultStash[b.dataset.deleteNovel];
+    if (chatState.novelId === b.dataset.deleteNovel) { chatState.generation++; chatState.novelId = null; chatState.conv = null; }
     if (state.activeNovelId === b.dataset.deleteNovel) state.activeNovelId = null;
     saveState(true); render(); toast("作品已删除");
   }));
@@ -710,6 +715,7 @@ function renderEditor() {
   renderChapterCharacters(); updateMarkerBadge(); updateTodoBadge(); updateAnnotationBadge();
   updateWorkbenchBadge();
   if (templateNovelId !== novel.id) { templateNovelId = novel.id; renderAiTemplateVars(); }
+  syncAiResultForNovel(novel);
   updateAiTokenEstimate();
   syncSensitiveWordsInput();
   if (proofreadState.novelId && proofreadState.novelId !== novel.id) resetProofread();
@@ -1121,7 +1127,7 @@ function trashModal() {
   const novel = activeNovel(); if (!novel) return;
   const trashed = trashedChapters(novel).slice().sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
   const body = trashed.length ? `
-    <p class="hint">回收站里的章节不计入字数、搜索、导出、洞察与 AI 上下文。恢复后回到原位置；彻底删除无法恢复。勾选多章可批量恢复。</p>
+    <p class="hint">回收站里的章节不计入字数、搜索、投稿导出、洞察与 AI 上下文（JSON 备份会带上它们，恢复后仍在回收站）。恢复后回到原位置；彻底删除无法恢复。勾选多章可批量恢复。</p>
     <div class="row wrap">
       <button class="btn small ghost" id="btnTrashSelectAll">全选</button>
       <button class="btn small primary" id="btnTrashBatchRestore" disabled>批量恢复所选 (0)</button>
@@ -3774,6 +3780,7 @@ function scheduleStatsRender() {
 const undoStack = createUndoStack ? createUndoStack({ limit: 100, mergeWindowMs: 800, maxMergeDurationMs: 5000 }) : null;
 let undoChapterId = null;
 let editorComposing = false; // 中文输入法组合中（拼音还没选词上屏）
+let fieldComposing = false; // 章节标题/章纲/摘要组合中（同上，这三个字段同样不能把拼音当内容）
 const autoSnapState = new Map(); // chapterId -> { time, words }，仅内存，不污染持久化结构
 function refreshUndoButtons() {
   const u = $("#btnUndo"), r = $("#btnRedo");
@@ -3820,6 +3827,28 @@ function syncEditorAfterComposition() {
   pushUndo("typing", { breakAfter: /[。！？!?…\n]$/.test(beforeCaret) });
   touchChapter();
   maybeAutoSnapshot();
+}
+/* 章节标题/章纲/摘要的输入绑定：与正文编辑器同一口径——组合中（拼音
+   未上屏）不把字母串同步进章节（此前裸绑 oninput=touchChapter，拼音
+   直接写进 chapter.title/outline/summary 并随自动保存落盘，选词慢或
+   中途关页标题就成了拼音）；上屏（compositionend）后同步一次，组合
+   被取消且值与已存一致则什么都不做、不冒充修改。fieldComposing 供
+   切后台 flush 与多窗口 storage 守卫判断（组合中落盘防丢、不采纳
+   外部状态覆盖正在输入的字段）。 */
+function bindChapterFieldInput(el, field) {
+  if (!el) return;
+  let composing = false;
+  el.addEventListener("compositionstart", () => { composing = true; fieldComposing = true; });
+  el.addEventListener("compositionend", () => {
+    composing = false; fieldComposing = false;
+    const chapter = activeChapter();
+    if (chapter && (chapter[field] || "") === el.value) return; // 取消组合：无变化
+    touchChapter();
+  });
+  el.oninput = e => {
+    if (e.isComposing || composing) return;
+    touchChapter();
+  };
 }
 function applyUndoRedo(dir) {
   if (!undoStack) return;
@@ -4758,8 +4787,8 @@ setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 function exportNovel(kind) {
 const novel = activeNovel(); if (!novel) return;
 touchChapter();
-const view = liveNovelView(novel); // 回收站章节不进任何导出
-if (kind === "json") { download(`${novel.title}-备份.json`, JSON.stringify({ app: "mojian-novel-writer", version: 1, exportedAt: new Date().toISOString(), novels: [view]}, null, 2), "application/json"); markBackedUp(); }
+const view = liveNovelView(novel); // 投稿/阅读导出只带未删章；JSON 备份是例外，整本带走含回收站
+if (kind === "json") { download(`${novel.title}-备份.json`, JSON.stringify({ app: "mojian-novel-writer", version: 1, exportedAt: new Date().toISOString(), novels: [novel]}, null, 2), "application/json"); markBackedUp(); }
 else if (kind === "md") download(`${novel.title}.md`, novelToText(view, true), "text/markdown;charset=utf-8");
 else if (kind === "epub") download(`${novel.title}.epub`, buildEpub(view, { coverSvg: coverSvgFor(view) }), "application/epub+zip");
 else if (kind === "docx") {
@@ -4772,6 +4801,8 @@ else download(`${novel.title}.txt`, novelToText(view));
 // 平铺 TXT/Markdown 不带卷名：本书有分卷时明示，避免静默丢结构还以为导全了
 if ((kind === "txt" || kind === "md" || !kind) && volumesOf(novel).length) {
 toast(`已平铺导出（不带卷名）；要带卷名请点「带分卷 ${kind === "md" ? "Markdown" : "TXT"}」`);
+} else if (kind === "json" && trashedChapters(novel).length) {
+toast(`JSON 备份已导出（含回收站 ${trashedChapters(novel).length} 章，恢复后仍在回收站）`);
 } else toast("已导出");
 }
 function printNovel() {
@@ -4896,7 +4927,8 @@ const novelsRaw = Array.isArray(data.novels)? data.novels: (Array.isArray(data)?
 const novels = novelsRaw ? novelsRaw.filter(n => n && typeof n === "object" && !Array.isArray(n)) : null;
 if (!novels || !novels.length) throw new Error("格式不对");
 const backupInbox = Array.isArray(data.inbox)? data.inbox: [];
-confirmModal("恢复 JSON 备份", `备份里有 ${novels.length} 部作品${backupInbox.length? `与 ${backupInbox.length} 条灵感收件箱速记`: ""}。恢复会把它们加入书架（同名作品不会覆盖现有稿件${backupInbox.length? "，速记并入现有收件箱、同条不重复": ""}）。`, () => {
+const backupTrashed = novels.reduce((s, n) => s + (Array.isArray(n.chapters) ? n.chapters.filter(c => c && typeof c === "object" && c.trashed).length : 0), 0);
+confirmModal("恢复 JSON 备份", `备份里有 ${novels.length} 部作品${backupTrashed? `（含回收站 ${backupTrashed} 章，恢复后仍在回收站）`: ""}${backupInbox.length? `与 ${backupInbox.length} 条灵感收件箱速记`: ""}。恢复会把它们加入书架（同名作品不会覆盖现有稿件${backupInbox.length? "，速记并入现有收件箱、同条不重复": ""}）。`, () => {
 novels.forEach(n => {
 n.id = uid();
 // 章节 id 全部重生成（避免与现有稿件撞号），同时记录旧→新映射，
@@ -5593,9 +5625,58 @@ renderAiTemplateVars();
 }
 /* AI 结果框状态：生成失败/未配置引导文字不是正文，标记后拒绝插入与
    解析为新章，避免把报错文字插进稿子；用户手动改动结果框即解除标记
-   （改过的内容视为用户自己的）。状态只存 DOM dataset，不进本地数据。 */
-function setAiResult(text, kind) {
-const el = $("#aiResult"); el.value = text; el.dataset.kind = kind || "ok";
+   （改过的内容视为用户自己的）。
+   生成是异步的（最长 3 分钟），等待期间切书/切章是常事：结果绑定
+   发起时的书/章并按书暂存，切到别的书结果框显示那本书自己的结果
+   （没有则清空），切回来恢复——甲书的续写不会落进乙书结果框被误
+   插入。暂存只在内存，不进本地数据。 */
+const aiResultStash = {};
+let aiResultOrigin = null; // 当前结果框内容的来源 {novelId,chapterId,novelTitle,chapterTitle}
+let aiResultShownNovelId = null;
+function currentAiOrigin() {
+const novel = activeNovel(), chapter = activeChapter();
+return novel ? { novelId: novel.id, chapterId: chapter ? chapter.id : null,
+  novelTitle: novel.title || "未命名", chapterTitle: chapter ? chapter.title : "" } : null;
+}
+function setAiResult(text, kind, origin) {
+const org = origin || currentAiOrigin();
+if (org && org.novelId) {
+  if (!state.novels.some(n => n.id === org.novelId)) return; // 发起的书已删，结果丢弃
+  aiResultStash[org.novelId] = { text, kind: kind || "ok", origin: org };
+}
+const active = activeNovel();
+if (!org || (active && active.id === org.novelId)) {
+  const el = $("#aiResult"); el.value = text; el.dataset.kind = kind || "ok";
+  aiResultOrigin = org; aiResultShownNovelId = active ? active.id : null;
+}
+}
+/* 切书时结果框换成本书暂存的结果（renderEditor 调用）；同书切章不换。 */
+function syncAiResultForNovel(novel) {
+if (!novel || aiResultShownNovelId === novel.id) return;
+aiResultShownNovelId = novel.id;
+const saved = aiResultStash[novel.id];
+const el = $("#aiResult"); if (!el) return;
+el.value = saved ? saved.text : "";
+el.dataset.kind = saved ? saved.kind : "ok";
+aiResultOrigin = saved ? saved.origin : null;
+}
+/* 插入/解析前核对来源：异书拦截（防串稿），同书异章插入需确认
+   （解析为新章不落当前章，同书异章放行）。返回 true 表示已拦截/
+   待确认，调用方直接 return。 */
+function aiOriginGuard(action, onConfirm) {
+const check = aiOriginCheck ? aiOriginCheck(aiResultOrigin, currentAiOrigin()) : "unbound";
+if (check === "other-book") {
+  toast(`这段结果是为《${aiResultOrigin.novelTitle}》生成的，不能插入当前作品。切回《${aiResultOrigin.novelTitle}》再用，或把结果改成你自己的文字`);
+  return true;
+}
+if (check === "other-chapter" && action === "insert") {
+  const chapter = activeChapter();
+  confirmModal("结果来自另一章",
+    `这段结果是为「${aiResultOrigin.chapterTitle || "另一章"}」生成的，当前章是「${chapter ? chapter.title : ""}」。确定要插入当前章吗？`,
+    onConfirm);
+  return true;
+}
+return false;
 }
 function aiResultBlocked() {
 const kind = $("#aiResult").dataset.kind;
@@ -5609,6 +5690,7 @@ return true;
 function parseAiResultAsChapter() {
 const novel = activeNovel(); if (!novel) return;
 if (aiResultBlocked()) return;
+if (aiOriginGuard("parse")) return;
 const raw = $("#aiResult").value.trim();
 if (!raw) return toast("先生成或粘贴一段 AI 结果");
 const parsed = parseAiChapter ? parseAiChapter(raw) : { title: "", content: raw };
@@ -5672,24 +5754,28 @@ return out;
 } finally { if (timer) clearTimeout(timer); }
 }
 async function runAi() {
+const origin = currentAiOrigin();
 const prompt = buildAiPrompt();
 updateAiTokenEstimate(prompt);
 if (!aiConfigured()) {
-setAiResult("尚未配置 AI 接口。\n\n你可以点「复制提示词」，粘贴到任意 AI 对话工具生成，再把结果粘回这里插入正文；或点「配置 AI」填入接口后直接生成。", "guide");
+setAiResult("尚未配置 AI 接口。\n\n你可以点「复制提示词」，粘贴到任意 AI 对话工具生成，再把结果粘回这里插入正文；或点「配置 AI」填入接口后直接生成。", "guide", origin);
 toast("尚未配置 AI，已为你准备好提示词");
 return;
 }
 const btn = $("#btnAiRun"); btn.disabled = true; btn.textContent = "生成中…";
 try {
 const out = await fetchAiChatText({ model: state.ai.model, messages: [{ role: "user", content: prompt }], temperature: 0.8 });
-setAiResult(out.text, "ok");
-toast(out.truncated ? "AI 输出达到长度上限被截断，结果可能不完整，插入前请检查结尾" : "AI 生成完成");
+setAiResult(out.text, "ok", origin);
+const switched = origin && (!activeNovel() || activeNovel().id !== origin.novelId);
+toast(switched ? `《${origin.novelTitle}》的 AI 生成完成，切回该书可在结果框查看`
+  : out.truncated ? "AI 输出达到长度上限被截断，结果可能不完整，插入前请检查结尾" : "AI 生成完成");
 } catch (e) {
-setAiResult("生成失败：" + aiFailureText(e) + "\n\n你仍可点「复制提示词」到 AI 工具里生成，再把结果粘回这里插入正文。", "error");
+setAiResult("生成失败：" + aiFailureText(e) + "\n\n你仍可点「复制提示词」到 AI 工具里生成，再把结果粘回这里插入正文。", "error", origin);
 } finally { btn.disabled = false; btn.textContent = "生成";}
 }
-function insertAiResult(where) {
+function insertAiResult(where, confirmed) {
 if (aiResultBlocked()) return;
+if (!confirmed && aiOriginGuard("insert", () => insertAiResult(where, true))) return;
 // 落正文前净化：代码围栏/前言客套/结尾说明不进稿子，标题列表保留
 const rawText = $("#aiResult").value.trim();
 const text = cleanAiInsertText ? cleanAiInsertText(rawText) : rawText;
@@ -6075,7 +6161,7 @@ function createPlanChapters(finalItems) {
 fetch 走与 runAi 相同的 OpenAI 兼容接口；未配置时不发请求，可复制完整提示词兜底。 */
 const CHAT_PERSIST_LIMIT = 50;
 const CHAT_CONTEXT_TOKEN_LIMIT = 8000;
-const chatState = { novelId: null, conv: null, sending: false, suggestions: [], lastDropped: 0, lastEstimatedTokens: 0};
+const chatState = { novelId: null, conv: null, sending: false, suggestions: [], lastDropped: 0, lastEstimatedTokens: 0, generation: 0};
 function chatModuleReady() {
 return!!(createConversation && addMessage && serializeConversation && parseConversation && buildChatRequest && extractSuggestions && conversationStats);
 }
@@ -6093,9 +6179,11 @@ chatState.novelId = novel.id; chatState.conv = conv;
 chatState.lastDropped = 0; chatState.lastEstimatedTokens = 0;
 return conv;
 }
-function persistConversation(novel) {
-const conv = chatState.conv;
-if (!novel ||!conv || chatState.novelId!== novel.id) return;
+function persistConversation(novel, convOverride) {
+const conv = convOverride || chatState.conv;
+if (!novel ||!conv) return;
+if (!convOverride && chatState.novelId!== novel.id) return;
+if (conv.novelId && conv.novelId!== novel.id) return; // 串书对话不落盘
 if (!state.conversations || typeof state.conversations!== "object") state.conversations = {};
 // 只持久化最近 50 条（seq 原样保留，恢复后新消息 id 不撞车）
 const toStore = conv.messages.length > CHAT_PERSIST_LIMIT
@@ -6212,13 +6300,18 @@ toast("尚未配置 AI 接口：消息已存入对话，可点「复制完整提
 return;
 }
 const btn = $("#btnChatSend");
+const generation = chatState.generation;
 chatState.sending = true;
 if (btn) { btn.disabled = true; btn.textContent = "等待回复…";}
 try {
 const out = await fetchAiChatText(req.body);
+if (generation !== chatState.generation) { toast("对话已清空，AI 搭档的这条回复已丢弃"); return; }
+if (!state.novels.some(n => n.id === novel.id)) return; // 发起的书已删
 addMessage(conv, "assistant", out.text);
-persistConversation(novel);
-toast(out.truncated ? "AI 搭档已回复（输出达到长度上限被截断，回复可能不完整）" : "AI 搭档已回复");
+persistConversation(novel, conv); // 生成中切了书也按发起书落盘，不丢回复
+const switched = !activeNovel() || activeNovel().id !== novel.id;
+toast(switched ? `《${novel.title || "未命名"}》的 AI 搭档已回复，切回该书查看`
+  : out.truncated ? "AI 搭档已回复（输出达到长度上限被截断，回复可能不完整）" : "AI 搭档已回复");
 } catch (e) {
 toast("对话失败：" + aiFailureText(e) + "（你的消息已保留，可检查配置后重新发送或复制提示词兜底）");
 } finally {
@@ -6230,6 +6323,7 @@ renderChat();
 function clearChat() {
 const novel = activeNovel(); if (!novel ||!chatModuleReady()) return;
 confirmModal("清空对话", "将清空本书的 AI 对话记录（设定卡与正文不受影响），无法恢复。确定清空吗？", () => {
+chatState.generation++; // 生成中的回复作废，不复活已清对话
 chatState.novelId = novel.id;
 chatState.conv = createConversation(novel.id);
 chatState.lastDropped = 0; chatState.lastEstimatedTokens = 0;
@@ -10924,6 +11018,11 @@ const shelfSortEl = $("#shelfSort"); if (shelfSortEl) shelfSortEl.onchange = ren
 $("#btnBackShelf").onclick = () => { touchChapter(); state.activeNovelId = null; undoChapterId = null; document.body.classList.remove("focus"); saveState(true); render();};
 $("#btnFocus").onclick = () => { document.body.classList.toggle("focus"); syncToggleExpanded(); toast(document.body.classList.contains("focus")? "专注模式：再点右上角或按 Esc 退出": "已退出专注模式");};
 document.addEventListener("keydown", e => {
+// 输入法组合中（拼音未上屏）：按键归输入法——Esc 是取消组合、方向键是
+// 选词，绝不能同时触发退出专注/关弹窗/Alt+↑↓切章（丢组合串）/
+// Ctrl+Enter 新建章/Ctrl+S（把拼音当正文同步并计字数）。229 是部分
+// 浏览器组合中 keydown 的 keyCode 兜底。
+if (e.isComposing || e.keyCode === 229) return;
 const mod = e.ctrlKey || e.metaKey;
 const key = e.key.toLowerCase();
 const modalOpen = !$("#modalBackdrop").hidden;
@@ -10933,7 +11032,7 @@ else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !/INPUT|SELECT|TEX
 return;
 }
 if (e.key === "Escape") { document.body.classList.remove("focus", "show-chapters", "show-tools"); syncToggleExpanded(); closeModal(); const oc = $("#onboardingCard"); if (oc && !oc.hidden) dismissOnboarding(); }
-else if (mod && key === "s") { e.preventDefault(); touchChapter(); saveState(true); toast("已保存");}
+else if (mod && key === "s") { e.preventDefault(); touchChapter(); if (saveState(true)) toast("已保存"); }
 else if (mod && e.shiftKey && key === "n") { e.preventDefault(); if (!modalOpen) quickNoteModal();}
 else if (mod && e.shiftKey && key === "f") { e.preventDefault(); if (!modalOpen) searchModal();}
 else if (mod && key === "f" && activeNovel()) { e.preventDefault(); if (!modalOpen) findReplaceModal();}
@@ -10998,12 +11097,12 @@ $("#btnNewChapter").onclick = () => addChapter();
 $("#btnWriteNext").onclick = () => addChapter();
 $("#btnPrevChapter").onclick = () => stepChapter(-1);
 $("#btnNextChapter").onclick = () => stepChapter(1);
-$("#chapterTitle").oninput = touchChapter;
+bindChapterFieldInput($("#chapterTitle"), "title");
 const batchToggleBtn = $("#btnBatchToggle"); if (batchToggleBtn) batchToggleBtn.onclick = toggleBatchMode;
 const volumesBtn = $("#btnVolumes"); if (volumesBtn) volumesBtn.onclick = volumeModal;
 $$("[data-export-volume]").forEach(b => b.onclick = () => exportNovelWithVolumes(b.dataset.exportVolume));
-const outlineInput = $("#chapterOutline"); if (outlineInput) outlineInput.oninput = touchChapter;
-const summaryInput = $("#chapterSummary"); if (summaryInput) summaryInput.oninput = touchChapter;
+bindChapterFieldInput($("#chapterOutline"), "outline");
+bindChapterFieldInput($("#chapterSummary"), "summary");
 $("#editor").oninput = e => {
   // 输入法组合中（拼音未上屏）：字母串不是正文，不进撤销栈、不计今日
   // 字数（拼音字母数远多于汉字，会把今日目标虚增数倍）、不自动保存；
@@ -11168,7 +11267,12 @@ updateTemplateMissing();
 copyText(rendered.text, rendered.missing.length ? `已复制，还缺变量：${rendered.missing.join("、")}` : "模板提示词已复制");
 };
 initAiTemplates();
-$("#aiResult").addEventListener("input", () => { delete $("#aiResult").dataset.kind; });
+$("#aiResult").addEventListener("input", () => {
+delete $("#aiResult").dataset.kind;
+aiResultOrigin = null; // 手改/粘贴的内容视为作者自己的，不再绑来源
+const novel = activeNovel();
+if (novel) aiResultStash[novel.id] = { text: $("#aiResult").value, kind: "ok", origin: null };
+});
 $("#btnAiCopyResult").onclick = () => copyText($("#aiResult").value, "AI 结果已复制");
 $("#btnAiInsertCursor").onclick = () => insertAiResult("cursor");
 $("#btnAiAppend").onclick = () => insertAiResult("append");
@@ -11179,8 +11283,8 @@ const flushPendingSave = () => {
   // 组合中切后台/关页：组合文本还没走自动保存，这里落盘防丢（长组合
   // 整句都在组合串里，丢了比存下未上屏文本更伤）；回前台上屏同步时
   // 正文已一致则不重复计字数。
-  if (!savePending && !positionDirty && !editorComposing) return;
-  if (savePending || editorComposing) { try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ } }
+  if (!savePending && !positionDirty && !editorComposing && !fieldComposing) return;
+  if (savePending || editorComposing || fieldComposing) { try { touchChapter(); } catch { /* 编辑器未就绪时只保存现有 state */ } }
   saveState(true);
 };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPendingSave(); });
@@ -11190,7 +11294,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 window.addEventListener("storage", e => {
   if (e.key !== STORAGE_KEY || !e.newValue || e.newValue === lastKnownStorageRaw) return;
   const modalOpen = !$("#modalBackdrop").hidden;
-  if (savePending || positionDirty || editorComposing || modalOpen) {
+  if (savePending || positionDirty || editorComposing || fieldComposing || modalOpen) {
     toast("另一窗口已修改稿件，本窗口保存时将自动合并，不会互相覆盖");
     return;
   }

@@ -743,6 +743,17 @@
     return out.join("\n");
   }
 
+  /* AI 结果来源核对：生成是异步的，等待期间作者可能切书/切章。
+     origin={novelId,chapterId} 为发起生成时的书/章，current 为当前
+     书/章。无来源（作者粘贴/手改的结果）返回 unbound 不拦截；
+     来源只有书没有章（全书检查类）同书即 same。 */
+  function aiOriginCheck(origin, current) {
+    if (!origin || typeof origin !== "object" || !origin.novelId) return "unbound";
+    if (!current || typeof current !== "object" || current.novelId !== origin.novelId) return "other-book";
+    if (origin.chapterId && current.chapterId && origin.chapterId !== current.chapterId) return "other-chapter";
+    return "same";
+  }
+
   /* ================================================================
    * 5. 文风指纹
    *
@@ -1158,6 +1169,7 @@
     trimContext,
     parseAiChapter,
     cleanAiInsertText,
+    aiOriginCheck,
     styleFingerprint,
     buildStylePrompt,
     AI_PROVIDER_PRESETS,

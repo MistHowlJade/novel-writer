@@ -30,6 +30,12 @@ button{cursor:pointer}
 .btn.small{padding:5px 10px;font-size:14px}
 .btn.block{width:100%}
 .btn.danger{color:#b3261e;border-color:#e2a49f}
+/* 确认弹窗「确定」同时是 primary+danger：红底白字（此前 danger 红字
+   压在 primary 主题色底上，对比度不足看不清）；深色主题普通 danger
+   红字压深底同样提亮，与 badge 危险色同一口径 */
+.btn.primary.danger{background:#b3261e;border-color:#b3261e;color:#ffffff}
+body[data-theme="night"] .btn.danger,body[data-theme="ocean"] .btn.danger,body[data-theme="ink"] .btn.danger{color:#ffb4ab;border-color:#a35a52}
+body[data-theme="night"] .btn.primary.danger,body[data-theme="ocean"] .btn.primary.danger,body[data-theme="ink"] .btn.primary.danger{color:#ffffff}
 .icon-btn{border:1px solid var(--border);background:var(--surface);width:36px;height:36px;border-radius:50%;font-size:20px;line-height:1}
 .link-btn{border:0;background:none;color:var(--accent);font-weight:600;padding:2px 4px}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}

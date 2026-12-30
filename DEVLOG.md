@@ -3,6 +3,27 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2026-12-30 每小时轮次 · 创支柱：AI 生成跨书/跨章不串稿（sw v55，含 v53/v54 一并发布）
+- 对齐：线上 sw v52，本地 v54（v53 写/v54 传推送被服务重启打断积压）；上一轮传，本轮轮换创，做完合并 v55 一并推。
+- 审计：章节计划 runPlanAi 已有 token+切书丢弃防护，但 AI 助手 runAi 与 AI 搭档 sendChatMessage 没有：结果不绑书/章，生成等待（最长 3 分钟）中切书，结果落进另一本书结果框可误插入正文；搭档回复写进已切走的 conv 但 persistConversation 因 novelId 不符拒绝落盘，刷新丢回复；清空对话后迟到回复复活已清对话；删书后回复/结果无处理。
+- 实现：ai-tools 新增纯函数 aiOriginCheck（same/other-chapter/other-book/unbound，来源无章同书即 same）；app 结果按书暂存 aiResultStash + aiResultOrigin，setAiResult 带 origin、只写发起书的框，renderEditor 切书 syncAiResultForNovel 恢复本书结果；aiOriginGuard 异书拦截、同书异章插入 confirmModal 确认、解析为新章同书放行；手改结果解除绑定并按书暂存；runAi 捕获 origin、切书完成 toast 明示书名、删书丢弃；搭档 chatState.generation 作废清空/删书后的迟到回复，persistConversation(novel, conv) 按发起书落盘。本地数据结构不变。
+- 门禁：tests/ai-origin-guard.test.js 5 项先全红后绿；sw 版本断言 v54→v55 十处、ai-insert-clean 签名断言更新；全量 1308/1308；jsdom 真实加载双测试书+假 AI 接口延迟返回：甲书生成中切乙书结果不落乙书框且 toast 明示甲书→切回甲书结果恢复→切甲第二章追加先确认未直接插入→搭档甲书发送中切乙书回复按甲书落盘、乙书无此对话→删两本测试书，零页面错误（verify-ai-origin-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测与真实免费 Key 待推送后。
+- 下一轮轮换「写」支柱。
+
+## 2026-12-30 每小时轮次 · 传支柱：JSON 备份含回收站章（sw v54，含 v53 一并发布）
+- 对齐：线上 sw v52，本地 v53（写支柱推送两次被服务重启打断积压）；上一轮写，本轮轮换传，做完合并 v54 一并推。
+- 审计：上轮顺带发现坐实——exportAllBackup 与单本 JSON 备份（exportNovel kind=json）都走 liveNovelView，回收站章静默剔除无提示；JSON 是备份不是投稿导出，换设备恢复即丢废稿。修复前备份（downloadRepairBackup）本就含回收站，两处口径不一致。恢复路径章节展开保留 trashed、ensureLiveChapter 兜底全回收站，恢复端无需改数据处理，只缺明示。
+- 实现：exportAllBackup 改 novels: state.novels 整本带走，toast 明示含回收站 N 章；单本 JSON 改 novels: [novel]，toast 同口径；TXT/MD/EPUB/DOCX 仍走 live 视图；importJsonFile 确认文案统计并明示回收站章数；回收站弹窗与代码注释口径同步。本地数据结构不变，旧备份兼容。
+- 门禁：tests/export-backup-trash.test.js 4 项先全红后绿；sw 版本断言 v53→v54 九处；全量 1303/1303；jsdom 真实加载走种子测试书（1 未删+1 回收站）→整库备份含回收站+toast 明示→打开书单本 JSON 含回收站、TXT 不含→回书架恢复备份（确认明示回收站 1 章、恢复后 trashed 保留、未删章正常）→删两本测试书，零页面错误（verify-backup-trash-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「创」支柱。
+
+## 2026-12-30 每小时轮次 · 写支柱：输入法组合守卫补全 + 确认按钮对比度（sw v53）
+- 对齐：线上 sw v52 = 本地 v52；上一轮创，本轮轮换写。
+- 审计：v47 只守正文编辑器组合。全局 keydown 不判 isComposing：组合中 Esc 退专注+关弹窗、Alt+↑/↓ 切章丢组合串、Ctrl+Enter/Ctrl+S 把拼音当正文同步并计今日字数；标题/章纲/摘要 oninput 裸绑 touchChapter，拼音直接写进 chapter.title/outline/summary 并落盘；Ctrl+S 保存失败仍 toast「已保存」；确认弹窗 primary+danger 红字压主题色底（上轮小观察），深色主题 danger 红字压深底。
+- 实现：全局 keydown 顶部组合守卫（isComposing/keyCode 229 直接返回）；bindChapterFieldInput(el, field) 统一标题/章纲/摘要（组合中不 touch、上屏同步、取消组合值一致不冒充修改），fieldComposing 接入 flushPendingSave 与 storage 事件守卫；Ctrl+S 按 saveState 返回值提示；styles 加 .btn.primary.danger 红底白字 + 深色主题 danger 提亮。本地数据结构不变。
+- 门禁：tests/writing-ime-shortcuts.test.js 6 项先全红后绿（含对比度计算 ≥4.5）；mobile-stability flush 断言随新语义更新、sw 版本断言 v52→v53 八处；全量 1299/1299；jsdom 真实加载走打开测试书→标题拼音组合不落盘→上屏同步→正文组合中 Alt+↓ 不切章/Esc 不退专注→上屏今日字数只计汉字 6→非组合 Esc 正常退出→Ctrl+S 提示→回书架删测试书（确认按钮计算样式白字 rgb(255,255,255) 红底 rgb(179,38,30)），零页面错误（verify-ime-shortcuts-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测与真实输入法待推送后。
+- 下一轮轮换「传」支柱。审计顺带发现（传支柱候选）：exportAllBackup 用 liveNovelView，整书 JSON 备份不含回收站章且无提示。
+
 ## 2026-12-29 每小时轮次 · 创支柱：AI 结果落正文净化 + 失败/引导文本防误插入（sw v52）
 - 对齐：线上 sw v51 = 本地 v51（用户 12-29 批准的 v47–v51 推送已生效，Pages sw.js 核实 v51）；上一轮传，本轮轮换创。
 - 审计：insertAiResult 三路径走原文，代码围栏/前言客套/结尾说明进正文；runAi 失败与未配置引导文字写进 #aiResult 后，插入/解析为新章只查非空，报错文字可被插进稿子。
