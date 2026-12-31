@@ -48,5 +48,5 @@ test("app 接线：AI 搭档回复按发起书落盘，清空后丢弃", () => {
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v62";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
 });

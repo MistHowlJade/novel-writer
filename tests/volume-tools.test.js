@@ -422,7 +422,7 @@ test("exportWithVolumes：Markdown 用 #/##/###，includeUnassignedHeading 可�
 const { text, fileName, format} = exportWithVolumes(sampleNovel(), { format: "md"});
 assert.equal(format, "md");
 assert.equal(fileName, "测试 书 名-带分卷.md");
-assert.ok(text.startsWith("# 测试/书:名\n\n作者：作者甲\n"));
+assert.ok(text.startsWith("---\ntitle: \"测试/书:名\"\nauthor: \"作者甲\"\n---\n\n# 测试/书:名\n"));
 assert.ok(text.includes("\n\n### 序章\n\n序 正文\n"));
 assert.ok(text.includes("\n\n## 第一卷 风起\n\n少年出山\n\n### 第1章 出发\n"));
 assert.ok(text.includes("\n\n## 第二卷 云涌\n\n### 第3章 决战\n\n正文六\n"));

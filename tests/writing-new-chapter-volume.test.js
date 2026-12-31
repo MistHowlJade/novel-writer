@@ -63,5 +63,5 @@ test("app 四条建章路径都接线继承分卷", () => {
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v62";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
 });

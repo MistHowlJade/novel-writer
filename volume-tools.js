@@ -600,7 +600,8 @@ avgChapterWords: totalAverage,
 * （options.includeUnassignedHeading=true 时加上），随后按卷序逐卷导出，
 * 空卷不输出标题行。卷 intro 非空时作为卷标题下的一段一并导出。
 * TXT：书名 / 作者：X / 简介 / 卷名 / 章名 / 正文，各块以空行分隔，文末单个换行。
-* Markdown：# 书名 / 作者：X / 简介 / ## 卷名 / ### 章名 / 正文。
+* Markdown：有作者/类型/标签时先写 YAML front matter（导回不丢署名），
+* 再 # 书名 / 简介 / ## 卷名 / ### 章名 / 正文；无元数据时与旧版一致。
 * 书名为空用「未命名作品」，章名为空用「未命名章节」，正文裁首尾空白、
 * 空正文章只留标题行。没有未删章时仍输出书名等头部信息。
 * 返回 { text, fileName, format, report: { ok, chapterCount, wordCount,
@@ -628,8 +629,24 @@ const intro = asText(book.intro).trim();
 
 const groups = groupChaptersByVolume(book.chapters, book.volumes);
 const blocks = [];
+// Markdown 有作者/类型/标签时写 YAML front matter（与 core.novelToText
+// 同口径，导入层可原样读回）；此前只写「作者：X」一行，导回混进简介、
+// 类型/标签全丢。无元数据时不写，输出与旧版一致；TXT 保持作者行。
+if (format === "md") {
+const genre = asText(book.genre).trim();
+const tags = [];
+asArray(book.tags).forEach(t => { const s = typeof t === "string"? t.trim(): ""; if (s && !tags.includes(s)) tags.push(s); });
+if (author || genre || tags.length) {
+const lines = ["---", "title: " + JSON.stringify(bookTitle)];
+if (author) lines.push("author: " + JSON.stringify(author));
+if (genre) lines.push("genre: " + JSON.stringify(genre));
+if (tags.length) lines.push("tags: [" + tags.map(t => JSON.stringify(t)).join(", ") + "]");
+lines.push("---");
+blocks.push(lines.join("\n"));
+}
+}
 blocks.push(format === "md"? "# " + bookTitle: bookTitle);
-if (author) blocks.push("作者：" + author);
+if (author && format !== "md") blocks.push("作者：" + author);
 if (intro) blocks.push(intro);
 
 let chapterCount = 0;

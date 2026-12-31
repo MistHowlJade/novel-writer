@@ -3,6 +3,12 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2026-12-31 每小时轮次 · 传支柱：Markdown 导出带署名/类型/标签（sw v63，含 v56–v62 一并发布）
+- 对齐：线上 sw v55，本地 v62（v56 写/v57 传/v58 创/v59 写/v60 传/v61 创/v62 写积压未推）；上一轮写，本轮轮换传，做完合并 v63 一并推。
+- 审计：EPUB/DOCX v51 已带元数据，Markdown 没有。平铺 novelToText(md) 只写书名+简介+章节；带分卷 exportWithVolumes(md) 只写「作者：X」一行，parseMarkdownNovel 导回时混进简介、author 为空，genre/tags 两处全丢。导入层本就支持 front matter，导出却不写。
+- 实现：core 新增 markdownFrontMatter、volume-tools 同口径复刻：有作者/类型/标签时写 YAML front matter（title/author/genre/tags，JSON.stringify 转义），带分卷 MD 不再写作者行；无元数据与 TXT 输出逐字不变。import-tools stripQuotes 双引号按 JSON 转义还原、单引号 '' 还原，parseTagList 引号内逗号不切（标签含逗号/引号/冒号往返保真）。本地数据结构不变。
+- 门禁：tests/export-markdown-metadata.test.js 5 项先 4 红后绿；volume-tools 旧断言更新为 front matter 形态；sw 版本断言 v62→v63 十七处；全量串行 1346/1346（并行跑时 health 性能用例抖动 1 次、单跑与串行全过）；jsdom 真实加载走种子署名书→打开→点 Markdown 与带分卷 Markdown 导出截获下载文本核对 front matter→删测试书，零页面错误（verify-export-markdown-metadata-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「创」支柱。
 ## 2026-12-31 每小时轮次 · 写支柱：历史快照坏数据不崩写作台（sw v62，含 v56–v61 一并发布）
 - 对齐：线上 sw v55，本地 v61（v56 写/v57 传/v58 创/v59 写/v60 传/v61 创积压未推，推送多次被服务重启打断）；上一轮创，本轮轮换写，做完合并 v62 一并推。
 - 审计：sanitizeNovels 只清洗章节 id/标题/正文，snapshots 条目原样保留。同步/导入/旧数据混入 snapshots:[null]、字符串条目或缺 content 的快照时，打开书 renderEditor→renderSnapshots 在 s.content.slice 抛错、写作台渲染中断；恢复缺 content 快照把 undefined 写进正文。导入 JSON 与同步合并两处同样只保证 snapshots 是数组、不查条目。

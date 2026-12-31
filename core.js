@@ -139,12 +139,30 @@
    * 平铺整书导出（投稿平台常用）：按书序逐章输出、不带卷名行（带卷名走
    * volume-tools 的 exportWithVolumes，界面有「带分卷 TXT/Markdown」按钮）。
    * 回收站章不导出、畸形章节项跳过不崩；无标题章补「第X章」（X 为原序号），
-   * 避免正文在导入/投稿时并入上一章。正常数据输出与旧版逐字一致。
+   * 避免正文在导入/投稿时并入上一章。Markdown 且有作者/类型/标签时在文件头
+   * 写 YAML front matter（导入层可原样读回，外部工具也认），否则署名在
+   * Markdown 往返中丢失；无元数据与 TXT 输出与旧版逐字一致。
    */
+  function markdownFrontMatter(n) {
+    const clean = v => (typeof v === "string" ? v.trim() : "");
+    const author = clean(n.author);
+    const genre = clean(n.genre);
+    const tags = [];
+    if (Array.isArray(n.tags)) n.tags.forEach(t => { const s = clean(t); if (s && !tags.includes(s)) tags.push(s); });
+    if (!author && !genre && !tags.length) return "";
+    const lines = ["---"];
+    if (clean(n.title)) lines.push(`title: ${JSON.stringify(clean(n.title))}`);
+    if (author) lines.push(`author: ${JSON.stringify(author)}`);
+    if (genre) lines.push(`genre: ${JSON.stringify(genre)}`);
+    if (tags.length) lines.push(`tags: [${tags.map(t => JSON.stringify(t)).join(", ")}]`);
+    lines.push("---", "");
+    return lines.join("\n") + "\n";
+  }
   function novelToText(novel, markdown = false) {
     const n = novel || {};
     const chapters = Array.isArray(n.chapters) ? n.chapters : [];
-    const head = markdown ? `# ${n.title || ""}\n\n${n.intro || ""}\n` : `${n.title || ""}\n\n${n.intro || ""}\n`;
+    const head = (markdown ? markdownFrontMatter(n) : "") +
+      (markdown ? `# ${n.title || ""}\n\n${n.intro || ""}\n` : `${n.title || ""}\n\n${n.intro || ""}\n`);
     const blocks = [];
     chapters.forEach((chapter, index) => {
       if (!chapter || typeof chapter !== "object" || Array.isArray(chapter)) return;

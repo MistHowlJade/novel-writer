@@ -66,6 +66,6 @@ test("app：加载清洗/导入/同步/渲染/新增快照统一走 normalizeSna
   assert.match(app, /snapshots:\s*snapshotsOf\(c\)/, "导入/同步路径应清洗快照");
 });
 
-test("离线缓存版本升至 v62", () => {
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v62";/);
+test("离线缓存版本升至 v63", () => {
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
 });

@@ -97,5 +97,5 @@ test("正常文本导出与旧版一致（emoji/标点不被误剥）", () => {
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v62";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
 });

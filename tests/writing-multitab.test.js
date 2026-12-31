@@ -92,5 +92,5 @@ test("app 接线：监听 storage 事件且保存前核对盘上版本", () => {
 
 test("离线缓存版本升至 v60", () => {
   const sw = fs.readFileSync(path.join(DIR, "sw.js"), "utf8");
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v62";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
 });

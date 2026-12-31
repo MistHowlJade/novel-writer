@@ -368,8 +368,14 @@
 
   function stripQuotes(v) {
     const s = toStr(v).trim();
-    if (s.length >= 2 && ((s[0] === "\"" && s[s.length - 1] === "\"") || (s[0] === "'" && s[s.length - 1] === "'"))) {
+    if (s.length >= 2 && s[0] === "\"" && s[s.length - 1] === "\"") {
+      // 双引号标量按 YAML/JSON 转义还原（墨间导出用 JSON.stringify 写
+      // front matter，作者名里的引号/冒号靠转义保真）；解析不了退回剥引号。
+      try { const parsed = JSON.parse(s); if (typeof parsed === "string") return parsed.trim(); } catch { /* 退回旧口径 */ }
       return s.slice(1, -1).trim();
+    }
+    if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
+      return s.slice(1, -1).replace(/''/g, "'").trim(); // YAML 单引号 '' 转义
     }
     return s;
   }
@@ -377,7 +383,20 @@
   function parseTagList(value) {
     let s = toStr(value).trim();
     if (s[0] === "[" && s[s.length - 1] === "]") s = s.slice(1, -1);
-    return s.split(/[,，、;；|/]/).map((t) => stripQuotes(t)).filter(Boolean);
+    // 按分隔符切分，但引号内的逗号是标签本身的一部分（如 "热血,燃"），不切。
+    const parts = [];
+    let cur = "";
+    let quote = "";
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote === "\"" && ch === "\\" && i + 1 < s.length) { cur += ch + s[++i]; continue; }
+      if (quote && ch === quote) { quote = ""; cur += ch; continue; }
+      if (!quote && (ch === "\"" || ch === "'") && cur.trim() === "") { quote = ch; cur += ch; continue; }
+      if (!quote && /[,，、;；|/]/.test(ch)) { parts.push(cur); cur = ""; continue; }
+      cur += ch;
+    }
+    parts.push(cur);
+    return parts.map((t) => stripQuotes(t)).filter(Boolean);
   }
 
   // 解析文件头 YAML front matter（--- ... --- 或 --- ... ...），只取小说相关字段，
