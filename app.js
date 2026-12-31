@@ -25,14 +25,14 @@ const { cleanPlatformText, checkSensitiveWords, parseWordList, repeatedPhrases, 
 const { extractCharacterMentions, buildRelationshipGraph, buildTimeline, foreshadowCandidates, matchForeshadows, buildAiCheckPrompt, parseCharacterName } = window.MojianStoryTools || {};
 // 历史工具（history-tools.js）：撤销栈 / 自动快照策略；计划工具（planner-tools.js）：连续天数/日历/预测/备份/提醒/冲刺汇总；
 // 打印工具（print-tools.js）：打印稿 / 分享卡 / 阅读时长
-const { createUndoStack, shouldAutoSnapshot, normalizeEditorPosition, mergeExternalState } = window.MojianHistoryTools || {};
+const { createUndoStack, shouldAutoSnapshot, normalizeEditorPosition, normalizeSnapshots, mergeExternalState } = window.MojianHistoryTools || {};
 const { streakInfo, calendarMonth, goalForecast, backupStatus, reminderPlan, sprintStats } = window.MojianPlannerTools || {};
 const { buildPrintableHtml, buildShareCardData, renderShareCardSvg, estimateReadingTime } = window.MojianPrintTools || {};
 // 多格式导入（import-tools.js）：Markdown/HTML 解析 + 编码识别（UTF-8/UTF-16/GBK）
-const { parseMarkdownNovel, parseHtmlNovel, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
+const { parseMarkdownNovel, parseHtmlNovel, parseEpub, decodeTextBytes, detectEncodingHint } = window.MojianImportTools || {};
 // 大纲工具（outline-tools.js）：覆盖率/每章目标/场景卡/大纲提示词；AI 工具（ai-tools.js）：模板/token 粗估/整章解析/文风
 const { outlineCoverage, chapterTargets, sceneCardsFromChapter, buildOutlinePrompt } = window.MojianOutlineTools || {};
-const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, cleanAiInsertText, aiOriginCheck, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
+const { PROMPT_TEMPLATES, getPromptTemplate, renderTemplate, estimateTokens, parseAiChapter, cleanAiInsertText, aiOriginCheck, aiReplaceTarget, buildStylePrompt, AI_PROVIDER_PRESETS, classifyAiError, buildAiTestRequest, aiChatUrl, extractAiText, formatAiError, selectAiNotesContext, AI_REQUEST_TIMEOUT_MS } = window.MojianAiTools || {};
 const { shouldShowOnboarding, ONBOARDING_STEPS, ONBOARDING_SEEN_KEY } = window.MojianOnboardingTools || {};
 // 本地校对（proofread-tools.js）：proofreadNovel(liveNovelView) 的 chapterIndex 为传入数组（即未删章）下标
 const { proofreadNovel, summarizeIssues } = window.MojianProofreadTools || {};
@@ -73,7 +73,7 @@ const { stockpilePlan, publishStreak, catchUpPlan, extractDialogues, dialogueSta
 // 分卷工具（volume-tools.js）：novel.volumes=[{id,title,intro?}]（顺序即卷序）+ chapter.volumeId
 // 均为兼容新增字段，旧数据无此字段按无卷/未分卷处理；孤儿 volumeId 分组时按未分卷展示，
 // 只在用户实际分卷操作（建卷/归卷/删卷/快速分卷）时才把清洗结果写回，不无操作改数据。
-const { normalizeVolumes, groupChaptersByVolume, assignChapterVolume, createVolume, renameVolume, deleteVolume, moveVolume, volumeStats, exportWithVolumes, splitIntoVolumes, volumeOutline } = window.MojianVolumeTools || {};
+const { normalizeVolumes, groupChaptersByVolume, assignChapterVolume, createVolume, renameVolume, deleteVolume, moveVolume, volumeStats, exportWithVolumes, splitIntoVolumes, volumeOutline, inheritedVolumeId } = window.MojianVolumeTools || {};
 // 写作报表与日历导出（report-tools.js）：滚动近 N 天报表 / 纯文本报表 / 发布计划 .ics / 自然月小结。
 // 现有 state.daily 是扁平 { 'YYYY-MM-DD': 字数 }（全部作品合并、不分书），直接传扁平结构，
 // 模块归入「全部作品」一桶；不编造按书每日数据。纯函数不改 state，切换天数只存内存。
@@ -285,6 +285,15 @@ function backupCorruptRaw(raw) {
   else if (info.truncated) console.warn("[墨间] 损坏数据过大，备份已截断为前 " + info.savedLength + " / " + raw.length + " 字符");
   return info;
 }
+// 历史快照清洗入口：坏条目（null/缺 content 等，同步/导入可能带入）会让
+// renderSnapshots 抛错、整本书打不开。统一走 history-tools 纯函数；模块
+// 缺失时兜底只留正文为字符串的对象条目，绝不裸用 s.content。
+function snapshotsOf(chapter) {
+  const raw = chapter && Array.isArray(chapter.snapshots) ? chapter.snapshots : [];
+  if (normalizeSnapshots) { try { return normalizeSnapshots(raw); } catch { /* 落到兜底 */ } }
+  return raw.filter(x => x && typeof x === "object" && !Array.isArray(x) && typeof x.content === "string")
+    .map(x => ({ id: String(x.id || ""), time: Number(x.time) || 0, title: typeof x.title === "string" ? x.title : "", content: x.content }));
+}
 // 作品数组清洗：同步/导入/旧版本可能写入 null、数字、chapters 非数组等畸形条目，
 // 不清洗会在 activeNovel/render 处抛错白屏、整架稿件打不开。只丢弃完全无法识别的
 // 条目，能保留的书尽量保留（补 id/标题、章节与设定卡强制为对象数组），不改其他字段。
@@ -301,7 +310,8 @@ function sanitizeNovels(raw) {
         ...c,
         id: typeof c.id === "string" && c.id ? c.id : uid(),
         title: typeof c.title === "string" ? c.title : "",
-        content
+        content,
+        snapshots: snapshotsOf(c)
       };
       // 光标/滚动位置（兼容新增字段）：畸形值直接删掉按无记录处理，
       // 合法值钳制到当前正文长度内，避免同步/导入改短正文后光标越界
@@ -658,6 +668,15 @@ function newChapter(num, title, content = "") {
   // outline/summary 为兼容新增字段（章纲/摘要），旧数据无此字段时按空字符串看待
   return { id: uid(), title: title || `第${num}章`, content, status: "draft", outline: "", summary: "", updatedAt: Date.now(), snapshots: [] };
 }
+// 新建章节继承分卷：拆章传被拆章（同卷），追加建章不传（继承最后一章未删章所在卷）。
+// 此前四条建章路径都不带 volumeId，有分卷的书新章掉进「未分卷」组排到所有卷之前。
+// 无卷/来源未分卷/孤儿引用时不写字段，保持旧数据形态。须在新章入列前调用。
+function applyInheritedVolume(novel, chapter, sourceChapter) {
+  if (!novel || !chapter || !inheritedVolumeId) return chapter;
+  const volumeId = inheritedVolumeId(novel.chapters, novel.volumes, sourceChapter);
+  if (volumeId != null) chapter.volumeId = volumeId;
+  return chapter;
+}
 
 function renderEditor() {
   const novel = activeNovel(); if (!novel) return;
@@ -693,7 +712,10 @@ function renderEditor() {
   $("#chapterList").innerHTML = chapterListHtml(novel, chapter, live);
   bindChapterList(novel);
 
-  if (document.activeElement !== $("#chapterTitle")) $("#chapterTitle").value = chapter.title;
+  // 标题与正文/章纲/摘要同口径：切章强制同步。否则在标题框里按
+  // Alt+↑/↓ 切章或 Ctrl+Enter 新建章时焦点还在标题框，框里留着上一章
+  // 标题，随后一打字 touchChapter 就把旧标题写进新章、覆盖新章标题。
+  if (chapterSwitched || document.activeElement !== $("#chapterTitle")) $("#chapterTitle").value = chapter.title;
   // 切章时强制同步编辑器正文（即使焦点还在编辑器里，如 Alt+↑/↓ 切章），并重置撤销栈与自动快照基线
   if (chapterSwitched || document.activeElement !== $("#editor")) $("#editor").value = chapter.content;
   if (chapterSwitched) seedUndo(chapter); else refreshUndoButtons();
@@ -1819,6 +1841,7 @@ function splitChapterModal() {
       touchChapter();
       addSnapshot(chapter, true); // 快照取编辑器当前整章正文
       const created = newChapter(liveChapters(novel).length + 1, newTitle, after);
+      applyInheritedVolume(novel, created, chapter); // 拆出的下半章与原章同卷
       novel.chapters.splice(novel.chapters.indexOf(chapter) + 1, 0, created);
       chapter.content = before; chapter.updatedAt = Date.now(); novel.updatedAt = Date.now();
       $("#editor").value = before;
@@ -3795,7 +3818,7 @@ function seedUndo(chapter) {
   const cursor = pos ? pos.cursor : 0;
   if (undoStack) undoStack.clear({ value: chapter.content || "", selectionStart: cursor, selectionEnd: cursor });
   if (!autoSnapState.has(chapter.id)) {
-    const snaps = chapter.snapshots || [];
+    const snaps = snapshotsOf(chapter);
     const last = snaps[snaps.length - 1];
     autoSnapState.set(chapter.id, last
       ? { time: last.time, words: wordCount(last.content) }
@@ -3904,22 +3927,23 @@ function renderNotes() {
 }
 function renderSnapshots() {
   const chapter = activeChapter(); if (!chapter) return;
-  const snaps = [...(chapter.snapshots || [])].reverse();
+  const cleanSnaps = snapshotsOf(chapter);
+  const snaps = [...cleanSnaps].reverse();
   $("#snapshotList").innerHTML = snaps.map(s => `
     <article class="snapshot-card">
       <h4>${esc(s.title || chapter.title)}${s.label ? ` <span class="badge snapshot-label">${esc(s.label)}</span>` : ""}</h4>
       <small>${fmtDate(s.time)} · ${wordCount(s.content).toLocaleString()} 字</small>
-      <p class="hint">${esc(s.content.slice(0, 90))}${s.content.length > 90 ? "…" : ""}</p>
+      <p class="hint">${esc(String(s.content || "").slice(0, 90))}${String(s.content || "").length > 90 ? "…" : ""}</p>
       <div class="row wrap"><button class="btn small ghost" data-diff-snap="${esc(s.id)}">与当前对比</button>
       <button class="btn small ghost" data-restore-snap="${esc(s.id)}">恢复这一版</button>
       <button class="btn small ghost danger" data-del-snap="${esc(s.id)}">删除</button></div>
     </article>`).join("") || `<p class="hint">本章还没有历史快照。重要改稿前点上方按钮存一份。</p>`;
   $$("[data-diff-snap]").forEach(b => b.onclick = () => {
-    const snap = chapter.snapshots.find(x => x.id === b.dataset.diffSnap); if (!snap) return;
+    const snap = cleanSnaps.find(x => x.id === b.dataset.diffSnap); if (!snap) return;
     openSnapshotDiff(snap, chapter);
   });
   $$("[data-restore-snap]").forEach(b => b.onclick = () => {
-    const snap = chapter.snapshots.find(s => s.id === b.dataset.restoreSnap); if (!snap) return;
+    const snap = cleanSnaps.find(s => s.id === b.dataset.restoreSnap); if (!snap) return;
     confirmModal("恢复历史版本", "当前正文会先自动存为一份新快照，然后恢复所选版本。", () => {
       addSnapshot(chapter, true);
       chapter.title = snap.title; chapter.content = snap.content; chapter.updatedAt = Date.now();
@@ -3928,7 +3952,7 @@ function renderSnapshots() {
     });
   });
   $$("[data-del-snap]").forEach(b => b.onclick = () => {
-    chapter.snapshots = chapter.snapshots.filter(s => s.id !== b.dataset.delSnap); saveState(true); renderSnapshots();
+    chapter.snapshots = cleanSnaps.filter(s => s.id !== b.dataset.delSnap); saveState(true); renderSnapshots();
   });
 }
 /* ---------- 历史快照对比（diff-tools） ---------- */
@@ -3962,7 +3986,7 @@ function openSnapshotDiff(snap, chapter) {
 }
 function addSnapshot(chapter, silent = false, label = "") {
   if (!chapter) return;
-  chapter.snapshots = chapter.snapshots || [];
+  chapter.snapshots = snapshotsOf(chapter); // 先清坏条目，避免坏快照长期驻留/渲染崩溃
   // 当前章取编辑器里的最新内容；其他章（全书替换时）取其已保存的正文。
   // label 为兼容可选标注（如场景调序前的「场景调序前」），旧快照无此字段、
   // 历史列表按无标注显示，恢复逻辑不读 label、标题正文口径不变。
@@ -4752,7 +4776,11 @@ function settingsForm() {
     try {
       const req = buildAiTestRequest(cfg);
       const res = await fetch(req.url, req.options);
-      if (res.ok) status.textContent = "✅ 连接成功，模型可用。点「保存设置」后即可在 AI 助手里生成。";
+      // 部分服务商 HTTP 200 却带 error 体：不能报连接成功
+      const testData = res.ok ? await res.clone().json().catch(() => null) : null;
+      const apiError = testData && extractAiText ? extractAiText(testData).apiError : "";
+      if (res.ok && apiError) { const c = classifyAiError({ message: apiError }); status.textContent = "❌ " + c.title + "：" + c.message + c.suggestion; }
+      else if (res.ok) status.textContent = "✅ 连接成功，模型可用。点「保存设置」后即可在 AI 助手里生成。";
       else { const c = classifyAiError({ status: res.status, message: await res.text().catch(() => "") }); status.textContent = "❌ " + c.title + "：" + c.message + c.suggestion; }
     } catch (err) {
       const c = classifyAiError ? classifyAiError(err) : null;
@@ -4919,6 +4947,14 @@ toast(`已导入《${novel.title}》，共 ${novel.chapters.length} 章${importe
 toast(`DOCX 导入失败：${err && err.message ? err.message : "文件无法解析，请确认是有效的 .docx 文档"}`);
 }
 }
+async function importEpubFile(file) {
+  try {
+    if (!parseEpub) throw new Error("导入模块未加载，请刷新页面后重试");
+    const parsed = await parseEpub(await file.arrayBuffer(), file.name.replace(/\.epub$/i, "") || "导入的作品");
+    const novel = createImportedNovel(parsed, file.name.replace(/\.epub$/i, "") || "导入的作品");
+    toast(`已导入《${novel.title}》，共 ${novel.chapters.length} 章${importedVolumeSuffix(novel)}`);
+  } catch (err) { toast(`EPUB 导入失败：${err && err.message ? err.message : "文件无法解析，请确认是有效的 .epub 文档"}`); }
+}
 async function importJsonFile(file) {
 try {
 const data = JSON.parse(await file.text());
@@ -4937,7 +4973,7 @@ const chapterIdMap = new Map();
 n.chapters = (Array.isArray(n.chapters) ? n.chapters : []).filter(c => c && typeof c === "object" && !Array.isArray(c)).map(c => {
   const newId = uid();
   if (c && c.id != null) chapterIdMap.set(String(c.id), newId);
-  return { snapshots: [], status: "draft", ...c, id: newId };
+  return { status: "draft", ...c, id: newId, snapshots: snapshotsOf(c) };
 });
 n.notes = (Array.isArray(n.notes) ? n.notes : []).filter(x => x && typeof x === "object" && !Array.isArray(x)).map(x => ({...x, id: uid()}));
 // 修订待办随备份恢复：todo id 重生成、chapterId 按上表映射，清洗走 normalizeTodos；坏数据丢弃。
@@ -5635,8 +5671,14 @@ let aiResultOrigin = null; // 当前结果框内容的来源 {novelId,chapterId,
 let aiResultShownNovelId = null;
 function currentAiOrigin() {
 const novel = activeNovel(), chapter = activeChapter();
-return novel ? { novelId: novel.id, chapterId: chapter ? chapter.id : null,
-  novelTitle: novel.title || "未命名", chapterTitle: chapter ? chapter.title : "" } : null;
+if (!novel) return null;
+// 选区快照：润色/扩写类结果是拿这段原文生成的，替换时按快照核对
+// 原处还在不在，防止生成等待期间选区移走后错删无关文字。
+const editor = $("#editor");
+const selStart = editor ? editor.selectionStart : 0, selEnd = editor ? editor.selectionEnd : 0;
+return { novelId: novel.id, chapterId: chapter ? chapter.id : null,
+  novelTitle: novel.title || "未命名", chapterTitle: chapter ? chapter.title : "",
+  selection: selStart < selEnd ? { start: selStart, end: selEnd, text: editor.value.slice(selStart, selEnd) } : null };
 }
 function setAiResult(text, kind, origin) {
 const org = origin || currentAiOrigin();
@@ -5705,6 +5747,7 @@ openModal("解析为新章", `
 { label: "新建并打开", primary: true, onClick: () => {
 touchChapter(); // 先同步当前章，避免切章丢稿
 const chapter = newChapter(liveChapters(novel).length + 1, title, content);
+applyInheritedVolume(novel, chapter);
 novel.chapters.push(chapter);
 state.activeChapterId = chapter.id; novel.updatedAt = Date.now();
 saveState(true); closeModal(); render(); $("#editor").focus();
@@ -5721,6 +5764,14 @@ function aiFailureText(e) {
 if (e && e.aiHuman) return e.message;
 if (formatAiError) return formatAiError(e && e.aiStatus ? { status: e.aiStatus, message: e.aiRaw || "" } : e);
 return (e && e.message) || String(e);
+}
+/* 有正文但不完整的统一提示（截断/内容过滤）：三处调用方共用，
+   过滤后的半截不能提示成「生成完成」。完整时返回空字符串。 */
+function aiIncompleteNote(out) {
+if (!out) return "";
+if (out.filtered) return "AI 输出被服务商内容过滤拦截，结果可能不完整，插入前请检查结尾；可弱化敏感描写后重试";
+if (out.truncated) return "AI 输出达到长度上限被截断，结果可能不完整，插入前请检查结尾";
+return "";
 }
 async function fetchAiChatText(body) {
 const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -5743,11 +5794,17 @@ throw err;
 const data = await res.json().catch(() => null);
 if (!data) { const err = new Error("接口返回的不是可识别的 JSON，可能是 Base URL 填错（填到了网页地址）。核对预置的 Base URL 后重试，或用「复制提示词」手动生成。"); err.aiHuman = true; throw err; }
 const out = extractAiText ? extractAiText(data)
-  : { text: ((data.choices?.[0]?.message?.content) || "").trim(), truncated: false, reasoningOnly: false };
+  : { text: ((data.choices?.[0]?.message?.content) || "").trim(), truncated: false, reasoningOnly: false, filtered: false, refusal: "", apiError: "" };
 if (!out.text) {
-const err = new Error(out.reasoningOnly
-  ? "模型只返回了思考过程、没有正文（思考型模型常见）。换一个非思考模型，或重试一次；思考内容不会被当作正文插入。"
-  : "接口没有返回文本。可能是模型名不对或内容被服务商拦截，核对配置后重试，或用「复制提示词」手动生成。");
+// HTTP 200 带 error 体 / 模型拒绝 / 内容过滤 / 只有思考：分别说清，
+// 不再笼统一句「没有返回文本」让用户猜是 Key 错还是被拦截。
+let msg;
+if (out.apiError) msg = formatAiError ? formatAiError({ message: out.apiError }) : "接口返回错误：" + out.apiError;
+else if (out.refusal) msg = "模型拒绝了这次生成：" + String(out.refusal).slice(0, 200) + "。换个说法或弱化敏感描写后重试，或用「复制提示词」到 AI 工具里生成。";
+else if (out.filtered) msg = "生成被服务商内容过滤拦截，没有返回正文。弱化敏感描写、换个说法后重试，或用「复制提示词」到 AI 工具里生成。";
+else if (out.reasoningOnly) msg = "模型只返回了思考过程、没有正文（思考型模型常见）。换一个非思考模型，或重试一次；思考内容不会被当作正文插入。";
+else msg = "接口没有返回文本。可能是模型名不对或内容被服务商拦截，核对配置后重试，或用「复制提示词」手动生成。";
+const err = new Error(msg);
 err.aiHuman = true; throw err;
 }
 return out;
@@ -5767,29 +5824,51 @@ try {
 const out = await fetchAiChatText({ model: state.ai.model, messages: [{ role: "user", content: prompt }], temperature: 0.8 });
 setAiResult(out.text, "ok", origin);
 const switched = origin && (!activeNovel() || activeNovel().id !== origin.novelId);
-toast(switched ? `《${origin.novelTitle}》的 AI 生成完成，切回该书可在结果框查看`
-  : out.truncated ? "AI 输出达到长度上限被截断，结果可能不完整，插入前请检查结尾" : "AI 生成完成");
+const incomplete = aiIncompleteNote(out);
+toast(switched ? `《${origin.novelTitle}》的 AI 生成完成，切回该书可在结果框查看${incomplete ? "（" + incomplete + "）" : ""}`
+  : incomplete || "AI 生成完成");
 } catch (e) {
 setAiResult("生成失败：" + aiFailureText(e) + "\n\n你仍可点「复制提示词」到 AI 工具里生成，再把结果粘回这里插入正文。", "error", origin);
 } finally { btn.disabled = false; btn.textContent = "生成";}
 }
-function insertAiResult(where, confirmed) {
+function insertAiResult(where, confirmed, replaceConfirmed) {
 if (aiResultBlocked()) return;
-if (!confirmed && aiOriginGuard("insert", () => insertAiResult(where, true))) return;
+if (!confirmed && aiOriginGuard("insert", () => insertAiResult(where, true, replaceConfirmed))) return;
 // 落正文前净化：代码围栏/前言客套/结尾说明不进稿子，标题列表保留
 const rawText = $("#aiResult").value.trim();
 const text = cleanAiInsertText ? cleanAiInsertText(rawText) : rawText;
 if (!rawText) return toast("先生成或粘贴一段 AI 结果");
 if (!text) return toast("结果里只有客套话、没有可插入的正文，未插入");
 const editor = $("#editor");
-if (where === "replace" && editor.selectionEnd <= editor.selectionStart)
+let replacedOriginal = false;
+if (where === "replace") {
+// 结果是拿生成时选区原文生成的：原处原文还在就替换原处（选区
+// 丢了/移走了也不错删当前选中的无关文字）；原处已变化先确认。
+const target = aiReplaceTarget ? aiReplaceTarget(aiResultOrigin && aiResultOrigin.selection, editor.value, editor.selectionStart, editor.selectionEnd) : "unbound";
+if (target === "changed" && !replaceConfirmed) {
+if (editor.selectionEnd <= editor.selectionStart)
+return toast("生成时选中的原文已变化，且当前没有选中文字，未替换。重新选中要替换的文字，或重新生成");
+confirmModal("原选区文字已变化",
+"这段 AI 结果是按生成时选中的原文生成的，但那段原文已经被修改或移动。确定要把当前选中的文字替换成这段结果吗？",
+() => insertAiResult(where, true, true));
+return;
+}
+if (target === "original") {
+const sel = aiResultOrigin.selection;
+replacedOriginal = !(editor.selectionStart === sel.start && editor.selectionEnd === sel.end);
+editor.setRangeText(text, sel.start, sel.end, "end");
+} else {
+if (editor.selectionEnd <= editor.selectionStart)
 return toast("先在正文里选中要替换的文字，再点「替换选中文字」");
-if (where === "append") editor.value = editor.value.trim()
+editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
+}
+} else if (where === "append") editor.value = editor.value.trim()
 ? editor.value.replace(/\s*$/, "") + "\n\n" + text + "\n"
 : text + "\n";
 else editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
 editor.focus(); pushUndo("ai-insert"); touchChapter();
-toast(text !== rawText ? "已插入正文（已自动去掉代码围栏/客套话）" : "已插入正文");
+toast(replacedOriginal ? "已替换生成时选中的原文"
+: text !== rawText ? "已插入正文（已自动去掉代码围栏/客套话）" : "已插入正文");
 }
 async function copyText(text, msg) {
 try { await navigator.clipboard.writeText(text); toast(msg);}
@@ -6082,7 +6161,8 @@ async function runPlanAi() {
     const paste = $("#planPaste"); if (paste) paste.value = text;
     if (status) status.innerHTML = planStatusHtml();
     parsePlanText(text, "AI 生成");
-    if (out.truncated) toast("AI 输出达到长度上限被截断，计划可能不完整，请核对章数");
+    const incomplete = aiIncompleteNote(out);
+    if (incomplete) toast(incomplete.replace("插入前请检查结尾", "计划可能不完整，请核对章数"));
   } catch (e) {
     if (status) status.textContent = "生成失败：" + aiFailureText(e)
       + " 你仍可点「复制提示词」到 AI 工具里生成，再粘回来解析。";
@@ -6127,6 +6207,7 @@ function createPlanChapters(finalItems) {
     updatedAt: now, snapshots: []
   }));
   if (!Array.isArray(novel.chapters)) novel.chapters = [];
+  chapters.forEach(c => applyInheritedVolume(novel, c)); // 批量新章同归最后一章所在卷
   novel.chapters.push(...chapters); // 追加到书末（回收站章不影响未删章顺序）
   let mergedNote = "";
   if (planState.mergeOutline) {
@@ -6310,8 +6391,9 @@ if (!state.novels.some(n => n.id === novel.id)) return; // 发起的书已删
 addMessage(conv, "assistant", out.text);
 persistConversation(novel, conv); // 生成中切了书也按发起书落盘，不丢回复
 const switched = !activeNovel() || activeNovel().id !== novel.id;
-toast(switched ? `《${novel.title || "未命名"}》的 AI 搭档已回复，切回该书查看`
-  : out.truncated ? "AI 搭档已回复（输出达到长度上限被截断，回复可能不完整）" : "AI 搭档已回复");
+const incomplete = aiIncompleteNote(out);
+toast(switched ? `《${novel.title || "未命名"}》的 AI 搭档已回复，切回该书查看${incomplete ? "（" + incomplete + "）" : ""}`
+  : incomplete ? "AI 搭档已回复（" + incomplete + "）" : "AI 搭档已回复");
 } catch (e) {
 toast("对话失败：" + aiFailureText(e) + "（你的消息已保留，可检查配置后重新发送或复制提示词兜底）");
 } finally {
@@ -10303,7 +10385,7 @@ function openSyncModal() {
     state.novels = (Array.isArray(state.novels) ? state.novels : []).map(n => {
       const mergedNovel = {
         ...n,
-        chapters: (Array.isArray(n.chapters) ? n.chapters : []).map(c => ({ snapshots: [], status: "draft", ...c, snapshots: Array.isArray(c.snapshots) ? c.snapshots : [] })),
+        chapters: (Array.isArray(n.chapters) ? n.chapters : []).map(c => ({ status: "draft", ...c, snapshots: snapshotsOf(c) })),
         notes: Array.isArray(n.notes) ? n.notes : []
       };
       if (mergedNovel.annotations != null) {
@@ -11054,6 +11136,7 @@ bindImport("#importTxt", importTxtFile);
 bindImport("#importMd", importMarkdownFile);
 bindImport("#importHtml", importHtmlFile);
 bindImport("#importDocx", importDocxFile);
+bindImport("#importEpub", importEpubFile);
 bindImport("#importJson", importJsonFile);
 function closeImportMenu() {
   const list = $("#importMenuList"), btn = $("#btnImportToggle");
@@ -11321,6 +11404,7 @@ function addChapter() {
 const novel = activeNovel(); if (!novel) return;
 touchChapter();
 const chapter = newChapter(liveChapters(novel).length + 1);
+applyInheritedVolume(novel, chapter);
 novel.chapters.push(chapter); state.activeChapterId = chapter.id; novel.updatedAt = Date.now();
 saveState(true); render(); $("#chapterTitle").focus(); $("#chapterTitle").select();
 }

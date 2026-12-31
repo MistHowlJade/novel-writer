@@ -9,6 +9,7 @@
  *   diffSummary(before, after) 改动量摘要（供 UI 显示「+x / -y 字」）
  *   shouldAutoSnapshot(...)   自动快照策略（纯函数，调用方负责真正存快照）
  *   normalizeEditorPosition(pos, contentLength) 每章光标/滚动位置规范化
+ *   normalizeSnapshots(raw)    历史快照列表清洗（坏条目丢弃、防渲染崩溃）
  *   mergeExternalState(local, external, opts) 多窗口保存合并（防整包覆盖丢稿）
  *
  * 计数口径（重要）：
@@ -465,11 +466,50 @@
     };
   }
 
+  /* ================================================================
+   * 历史快照清洗
+   * ================================================================
+   * 同步包 / JSON 备份 / 旧数据里 snapshots 条目可能畸形（null、字符串、
+   * 缺 content）：渲染列表时 s.content.slice 直接抛错，整本书打不开；
+   * 恢复缺 content 的快照还会把 undefined 写进正文。这里只留「对象且
+   * content 为字符串」的快照（正文为空字符串是合法快照，保留）；
+   * id 缺失/重复时补唯一 id（恢复/删除按 id 找，不串）；title/time/
+   * label 类型兜底；未知字段不带入（防脏数据随快照长期驻留）。
+   * 顺序与正文逐字保留，不改入参。 */
+  function normalizeSnapshots(raw) {
+    if (!Array.isArray(raw)) return [];
+    const used = new Set();
+    const out = [];
+    raw.forEach((snap, index) => {
+      if (!snap || typeof snap !== "object" || Array.isArray(snap)) return;
+      if (typeof snap.content !== "string") return;
+      let id = (typeof snap.id === "string" && snap.id) ? snap.id
+        : (typeof snap.id === "number" && Number.isFinite(snap.id)) ? String(snap.id)
+        : "restored-snapshot-" + (index + 1);
+      if (used.has(id)) {
+        let n = 2;
+        while (used.has(id + "-" + n)) n++;
+        id = id + "-" + n;
+      }
+      used.add(id);
+      const clean = {
+        id,
+        time: (typeof snap.time === "number" && Number.isFinite(snap.time) && snap.time > 0) ? snap.time : 0,
+        title: typeof snap.title === "string" ? snap.title : "",
+        content: snap.content,
+      };
+      if (typeof snap.label === "string" && snap.label) clean.label = snap.label;
+      out.push(clean);
+    });
+    return out;
+  }
+
   return {
     createUndoStack,
     diffSummary,
     shouldAutoSnapshot,
     normalizeEditorPosition,
+    normalizeSnapshots,
     mergeExternalState,
     DEFAULTS: Object.freeze({
       limit: DEFAULT_LIMIT,

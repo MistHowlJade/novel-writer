@@ -3,6 +3,55 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2026-12-31 每小时轮次 · 写支柱：历史快照坏数据不崩写作台（sw v62，含 v56–v61 一并发布）
+- 对齐：线上 sw v55，本地 v61（v56 写/v57 传/v58 创/v59 写/v60 传/v61 创积压未推，推送多次被服务重启打断）；上一轮创，本轮轮换写，做完合并 v62 一并推。
+- 审计：sanitizeNovels 只清洗章节 id/标题/正文，snapshots 条目原样保留。同步/导入/旧数据混入 snapshots:[null]、字符串条目或缺 content 的快照时，打开书 renderEditor→renderSnapshots 在 s.content.slice 抛错、写作台渲染中断；恢复缺 content 快照把 undefined 写进正文。导入 JSON 与同步合并两处同样只保证 snapshots 是数组、不查条目。
+- 实现：history-tools 新增纯函数 normalizeSnapshots（只留对象且 content 为字符串的快照、空正文合法保留，id 缺失/重复补唯一 id，title/time/label 类型兜底，未知字段不带入，顺序正文逐字保留）；app 新增 snapshotsOf 入口（模块缺失兜底过滤），接线 sanitizeNovels、JSON 恢复、同步合并、renderSnapshots（恢复/删除/对比走清洗列表）、addSnapshot（追加前先清）、seedUndo。本地数据结构不变，坏条目下次保存时清掉。
+- 门禁：tests/writing-snapshot-sanitize.test.js 5 项先全红后绿；sw 版本断言 v61→v62 十六处；全量 1341/1341；jsdom 真实加载走种子坏快照书（null/字符串/缺 content/好快照）→打开书编辑器正常、历史只剩 1 张好快照→恢复这一版正文变快照内容、落盘快照只剩好条目+恢复前自动快照→删测试书，零页面错误（verify-snapshot-sanitize-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「传」支柱。
+
+## 2026-12-31 每小时轮次 · 创支柱：AI 替换选中防错删（sw v61，含 v56–v60 一并发布）
+- 对齐：线上 sw v55，本地 v60（v56 写/v57 传/v58 创/v59 写/v60 传积压未推）；上一轮传，本轮轮换创，做完合并 v61 一并推。
+- 审计：AI 结果 v55 已绑书/章，但不绑生成时选区。润色/扩写/去 AI 腔拿选中原文生成（最长等 3 分钟），等待期间选区丢失/改选另一段/原文被改后点「替换选中文字」，insertAiResult 直接 setRangeText 当前选区——错删无关文字、原选区留着；选区丢了则报先选中、结果用不了。
+- 实现：ai-tools 新增纯函数 aiReplaceTarget（unbound/original/changed，畸形快照按 unbound、原处原文对不上按 changed 宁可确认不误删）；app currentAiOrigin 快照选区 {start,end,text}（只在内存暂存、不进本地数据），insertAiResult replace 路径按核对走：original 换原处并 toast 明示、changed 先 confirmModal（无当前选区明示未替换）、unbound 旧行为；跨章确认与替换确认分开传参不互相吞。手改结果清 origin 的旧逻辑不变。
+- 门禁：tests/ai-replace-selection.test.js 5 项先全红后绿（首版测试下标算错一位已修正）；sw 版本断言 v60→v61 十五处（含 integration-v43 的 v60 字符串）；全量 1336/1336；jsdom 真实加载走打开测试书→选中旧句润色生成→改选「结尾」点替换（原处被换、结尾完好）→再生成后改掉原选区文字点替换（弹确认、正文未删、取消后不变）→删测试书，零页面错误（verify-ai-replace-selection-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测与真实免费 Key 待推送后。
+- 下一轮轮换「写」支柱。
+
+## 2026-12-31 每小时轮次 · 传支柱：EPUB 导入（sw v60，含 v56–v59 一并发布）
+- 对齐：线上 sw v55，本地 v59（v56 写/v57 传/v58 创/v59 写积压未推，推送多次被服务重启打断）；上一轮写，本轮轮换传，做完合并 v60 一并推。
+- 审计：墨间能导出 EPUB 却不能导入（CHANGELOG v31 明记「EPUB 目前只有导出、没有导入」），自己导出的带卷 EPUB 导不回来，外部 EPUB 只能转 TXT 丢分卷。
+- 实现：import-tools 新增 parseEpub（ZIP 中央目录→container.xml→OPF 元数据/manifest/spine，store/deflate 解压，href 百分号解码与相对路径归一，封面/标题页/目录页跳过，epub:type="part" 卷页还原分卷、后续章归卷，script/style/svg 不进正文，DRM 加密正文明示拒绝、字体混淆放行，单条目 32MB 上限防 zip 炸弹）；app 新增 importEpubFile 接线，导入菜单加「导入 EPUB」。本地数据结构不变。
+- 门禁：tests/import-epub.test.js 5 项先全红后绿（自导出往返/外部 deflate+子目录 OPF+百分号 href/坏文件与 DRM/菜单接线/sw v60）；sw 版本断言 v59→v60 十四处；全量串行 1331/1331；jsdom 真实加载走空书架→导入菜单选 EPUB 文件→新书自动打开、章节归卷一、编辑器显示第一章正文→删测试书，零页面错误（verify-import-epub-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「创」支柱。
+
+## 2026-12-31 每小时轮次 · 写支柱：新建章节继承分卷（sw v59，含 v56/v57/v58 一并发布）
+- 对齐：线上 sw v55，本地 v58（v56 写/v57 传/v58 创积压未推，推送多次被服务重启打断）；上一轮创，本轮轮换写，做完合并 v59 一并推。
+- 审计：四条建章路径（addChapter 新建、splitChapterModal 拆章、parseAiResultAsChapter、createPlanChapters 计划批量）都不写 volumeId。有分卷的书新章掉进「未分卷」组，而未分卷组排在所有卷之前（groupChaptersByVolume unassignedFirst），目录新章跑书最前、带分卷导出顺序错。
+- 实现：volume-tools 新增纯函数 inheritedVolumeId（拆章传来源章继承同卷；追加建章继承最后一章未删章所在卷，回收站不算；孤儿/无卷/畸形返回 null 不造引用，返回卷 id 原值）；app 新增 applyInheritedVolume 并接线四处（入列前调用，无继承不写字段）。本地数据结构不变。
+- 门禁：tests/writing-new-chapter-volume.test.js 5 项先全红后绿；sw 版本断言 v58→v59 十三处；全量串行 1326/1326；jsdom 真实加载走打开分卷测试书→新建章归卷二→卷一章拆章下半归卷一→目录只有两卷组无未分卷组→删测试书，零页面错误（verify-new-chapter-volume-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「传」支柱。
+
+## 2026-12-31 每小时轮次 · 创支柱：AI 过滤/拒绝/200-error 明示（sw v58，含 v56/v57 一并发布）
+- 上一轮传，本轮轮换创（本条据 CHANGELOG v58 条目与 verify-ai-filtered-jsdom.mjs 补记，上一轮未写 DEVLOG）。
+- 审计：AI 返回只认长度截断一种不完整——内容过滤半截提示「生成完成」、refusal 与 HTTP 200 带 error 体只报笼统「没有返回文本」、测试连接遇 200-error 假报连接成功。
+- 实现：三处生成统一明示过滤半截可能不完整、拒绝显示原因、error 体人话分类打码；测试连接检查 error 字段。本地数据结构不变。
+- 门禁：tests/ai-filtered-refusal.test.js 5 项；全量 1321/1321（据 CHANGELOG）；jsdom 验证脚本 verify-ai-filtered-jsdom.mjs。真浏览器线上复测与真实免费 Key 待推送后。
+- 下一轮轮换「写」支柱。
+
+## 2026-12-31 每小时轮次 · 传支柱：EPUB/DOCX 导出剥 XML 非法字符（sw v57，含 v56 一并发布）
+- 对齐：线上 sw v55，本地 v56（上轮写支柱未推）；上一轮写，本轮轮换传，做完合并 v57 一并推。
+- 审计：core escXml、docx escapeXml、cover-tools escapeXml 只转义 &<>"'，不剥 XML 1.0 非法字符（U+0000–U+0008/U+000B/U+000C/U+000E–U+001F/U+FFFE/U+FFFF、孤立代理）。粘贴稿常带 U+000B/U+000C，进 EPUB OPF/XHTML、DOCX document.xml/core.xml、封面 SVG 后整包 XML 不良构，阅读器拒开、Word 报损坏。validCoverSvg 也不查控制字符。
+- 实现：三处各加 cleanXmlText（零依赖复刻，合法字符含制表/emoji 代理对逐字保留、快路径无非法字符原样返回），escXml/escapeXml 先清洗再转义；buildEpub 封面 SVG 入包前再清洗。本地数据结构不变，稿件原文不动、只导出时清洗。
+- 门禁：tests/export-xml-valid.test.js 5 项先红 4 项后绿；sw 版本断言 v56→v57 十二处；全量串行 1316/1316（并行跑时 health 性能断言在机器高负载下超时、单独与串行均过，非本轮改动）；Python 独立解脏书 EPUB/DOCX 全部 XML 良构（8+6 条目）；jsdom 真实加载走打开带控制字符测试书→EPUB/DOCX 导出捕获逐条目断言无非法字符且正文/署名保留→删测试书，零页面错误（verify-export-xml-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「创」支柱。
+
+## 2026-12-31 每小时轮次 · 写支柱：切章标题不串章（sw v56）
+- 对齐：线上 sw v55 = 本地 v55；上一轮创，本轮轮换写。
+- 审计：renderEditor 同步正文/章纲/摘要都带 chapterSwitched 强制条件，唯独章节标题只判「标题框没聚焦才同步」。标题框里 Alt+↑/↓ 切章或 Ctrl+Enter 新建章时焦点还在标题框，框里留上一章标题，随后一打字 touchChapter 把旧标题写进新章、覆盖新章标题。
+- 实现：标题同步条件加 chapterSwitched，与正文/章纲/摘要同口径；同章内编辑不回写。本地数据结构不变。
+- 门禁：tests/writing-chapter-switch-title.test.js 3 项先红（标题条件缺 chapterSwitched）后绿；sw 版本断言 v55→v56 十一处；全量 1311/1311；jsdom 真实加载走打开测试书→标题框聚焦 Alt+↓ 切第二章（标题同步）→正文打字（第二章标题不被覆盖）→标题框聚焦 Ctrl+Enter 新建（标题为第3章）→删测试书，零页面错误（verify-chapter-switch-title-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「传」支柱。
+
 ## 2026-12-30 每小时轮次 · 创支柱：AI 生成跨书/跨章不串稿（sw v55，含 v53/v54 一并发布）
 - 对齐：线上 sw v52，本地 v54（v53 写/v54 传推送被服务重启打断积压）；上一轮传，本轮轮换创，做完合并 v55 一并推。
 - 审计：章节计划 runPlanAi 已有 token+切书丢弃防护，但 AI 助手 runAi 与 AI 搭档 sendChatMessage 没有：结果不绑书/章，生成等待（最长 3 分钟）中切书，结果落进另一本书结果框可误插入正文；搭档回复写进已切走的 conv 但 persistConversation 因 novelId 不符拒绝落盘，刷新丢回复；清空对话后迟到回复复活已清对话；删书后回复/结果无处理。

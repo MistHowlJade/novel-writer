@@ -373,8 +373,30 @@
   }
 
   /* ---------- EPUB 3 ---------- */
+  // 剥 XML 1.0 非法字符：粘贴稿常带 U+000B/U+000C 等控制字符，
+  // 原样进 EPUB 会让整包 XML 不良构、阅读器拒开。合法字符
+  // （制表/换行/回车/emoji 代理对）逐字保留；孤立代理一并剥。
+  function cleanXmlText(s) {
+    if (!/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF\uD800-\uDFFF]/.test(s)) return s;
+    let out = "";
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x20 && c !== 0x09 && c !== 0x0A && c !== 0x0D) continue;
+      if (c === 0xFFFE || c === 0xFFFF) continue;
+      if (c >= 0xD800 && c <= 0xDBFF) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next < 0xDC00 || next > 0xDFFF) continue;
+      } else if (c >= 0xDC00 && c <= 0xDFFF) {
+        const prev = i > 0 ? s.charCodeAt(i - 1) : 0;
+        if (prev < 0xD800 || prev > 0xDBFF) continue;
+      }
+      out += s[i];
+    }
+    return out;
+  }
+
   function escXml(v = "") {
-    return String(v == null ? "" : v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[c]));
+    return cleanXmlText(String(v == null ? "" : v)).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[c]));
   }
 
   function paragraphsToXhtml(content) {
@@ -530,7 +552,8 @@
 </container>
 `;
 
-    const coverSvg = validCoverSvg(options.coverSvg);
+    const coverSvgChecked = validCoverSvg(options.coverSvg);
+    const coverSvg = coverSvgChecked ? cleanXmlText(coverSvgChecked) : null;
     const author = typeof n.author === "string" ? n.author.trim() : "";
     const subjects = epubSubjects(n);
 

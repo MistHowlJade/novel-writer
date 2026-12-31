@@ -754,6 +754,24 @@
     return "same";
   }
 
+  /* AI「替换选中文字」的目标核对：润色/扩写/去 AI 腔是拿生成时的
+     选区原文生成的，生成最长等 3 分钟，等待期间选区可能丢失、移走
+     或原文被改。selection={start,end,text} 为生成时快照：
+     - unbound：无快照（手改/粘贴的结果、未选区生成），按旧行为
+       替换当前选区；
+     - original：原选区处原文还在，替换原处（当前选区在哪都不动它，
+       绝不把无关文字删掉）；
+     - changed：原选区原文已不在原处（被改/位置漂移/正文删短），
+       调用方必须先向作者确认，禁止静默替换当前选区。 */
+  function aiReplaceTarget(selection, editorText, currentStart, currentEnd) {
+    if (!selection || typeof selection !== "object") return "unbound";
+    const { start, end, text } = selection;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || typeof text !== "string" || !text
+      || start < 0 || end <= start || end - start !== text.length) return "unbound";
+    const body = typeof editorText === "string" ? editorText : "";
+    return body.slice(start, end) === text ? "original" : "changed";
+  }
+
   /* ================================================================
    * 5. 文风指纹
    *
@@ -1121,8 +1139,13 @@
    * content 可能是字符串，也可能是多段 parts 数组（只拼文本段）；
    * 思考型模型可能只回 reasoning_content——那是思考过程不是正文，
    * 以 reasoningOnly 明示，绝不冒充正文让用户插进稿子。
-   * finish_reason=length 表示输出被长度上限截断（truncated）。
-   * @returns {{text:string, finishReason:string, truncated:boolean, reasoningOnly:boolean}}
+   * finish_reason=length 表示输出被长度上限截断（truncated）；
+   * finish_reason=content_filter 表示被服务商内容过滤拦截（filtered），
+   * 即使带回半截正文也不能当完整结果；message.refusal 是模型拒绝
+   * 说明（refusal），不是正文；部分服务商 HTTP 200 却带 error 体
+   * （apiError），同样不能当成功。
+   * @returns {{text:string, finishReason:string, truncated:boolean,
+   *   reasoningOnly:boolean, filtered:boolean, refusal:string, apiError:string}}
    */
   function extractAiText(data) {
     const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
@@ -1144,11 +1167,21 @@
     text = text.trim();
     const reasoning = toStr(message.reasoning_content || message.reasoning).trim();
     const finishReason = toStr(choice && choice.finish_reason);
+    const refusal = toStr(message.refusal).trim();
+    let apiError = "";
+    const rawError = data && typeof data === "object" ? data.error : null;
+    if (typeof rawError === "string") apiError = rawError.trim();
+    else if (rawError && typeof rawError === "object") {
+      apiError = toStr(rawError.message).trim() || toStr(rawError.code).trim();
+    }
     return {
       text,
       finishReason,
       truncated: finishReason === "length",
       reasoningOnly: !text && !!reasoning,
+      filtered: finishReason === "content_filter",
+      refusal,
+      apiError,
     };
   }
 
@@ -1170,6 +1203,7 @@
     parseAiChapter,
     cleanAiInsertText,
     aiOriginCheck,
+    aiReplaceTarget,
     styleFingerprint,
     buildStylePrompt,
     AI_PROVIDER_PRESETS,

@@ -34,6 +34,7 @@
 * exportWithVolumes(novel, options?) 带卷标题的 TXT / Markdown 导出
 * splitIntoVolumes(chapters, plan, options?) 按数量 / 区间计划切卷
 * volumeOutline(chapters, volumes, options?) 全书结构大纲文本
+* inheritedVolumeId(chapters, volumes, sourceChapter?) 新建章节应继承的分卷 id
 * wordCount(text) 辅助：去空白字数
 */
 (function (root, factory) {
@@ -844,8 +845,39 @@ if (!listedAny) lines.push("", "（暂无章节）");
 return lines.join("\n");
 }
 
+/* ================================================================
+* 10. inheritedVolumeId：新建章节应继承的分卷
+*
+* 建章路径（新建章/拆章/AI 新章/计划批量建章）此前都不带 volumeId，
+* 有分卷的书新章掉进「未分卷」组排到所有卷之前，目录与带分卷导出顺序全错。
+* - 传 sourceChapter（拆章）：继承被拆章所在卷；
+* - 不传（追加到书末建章）：继承最后一章未删章所在卷（回收站章不算，
+*   追加位置在书末，归属应与相邻的上一章一致）；
+* - 来源未分卷、volumeId 是孤儿引用、卷表为空/畸形时返回 null（不造孤儿引用），
+*   调用方据此不写 volumeId 字段，保持旧数据形态。
+* 返回卷表里该卷 id 的原值（数字/字符串等值匹配）。
+* ================================================================ */
+
+function inheritedVolumeId(chapters, volumes, sourceChapter) {
+const { byKey} = volumeIndex(volumes);
+if (!byKey.size) return null;
+let source = isPlainObject(sourceChapter)? sourceChapter: null;
+if (!source) {
+const list = asArray(chapters);
+for (let i = list.length - 1; i >= 0; i--) {
+if (isLive(list[i])) { source = list[i]; break;}
+}
+}
+if (!source) return null;
+const volumeId = chapterVolumeId(source);
+if (volumeId == null) return null;
+const volume = byKey.get(idKey(volumeId));
+return volume? volume.id: null;
+}
+
 return {
 normalizeVolumes,
+inheritedVolumeId,
 groupChaptersByVolume,
 assignChapterVolume,
 createVolume,

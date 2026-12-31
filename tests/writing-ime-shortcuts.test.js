@@ -87,6 +87,6 @@ test("styles：确认弹窗 primary+danger 是红底白字且对比度达标，�
     "深色主题应提亮 danger 字色");
 });
 
-test("离线缓存版本升至 v55", () => {
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v55";/);
+test("离线缓存版本升至 v60", () => {
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v62";/);
 });

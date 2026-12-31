@@ -7,6 +7,7 @@
  * 提供：
  *   parseMarkdownNovel(mdText, fallbackTitle)    Markdown 小说 → { title, author, genre, tags, intro, volumes, chapters }
  *   parseHtmlNovel(htmlText, fallbackTitle)      HTML 导出文件 → 同上结构
+ *   parseEpub(bytes, fallbackTitle)              EPUB 文件字节 → 同上结构（异步，卷页还原分卷）
  *                                                volumes: [{ id, title, intro }]，章带 volumeId 表示归卷
  *                                                （兼容新增：无卷时 volumes=[]、章不带 volumeId）
  *   detectEncodingHint(bytes)                    BOM / 字节特征 → { encoding, confidence, reason }
@@ -843,9 +844,228 @@
     return { chapters, stats };
   }
 
+  /* ================================================================
+   * 3. EPUB 解析：ZIP 中央目录 → container.xml → OPF（元数据/manifest/spine）
+   *    → 按 spine 顺序把 XHTML 转纯文本章节。封面/标题页/目录页不算章，
+   *    epub:type="part" 卷标题页还原为分卷（墨间自己导出的 EPUB 可往返）。
+   *    只解 store/deflate 两类条目；带 DRM 加密正文的 EPUB 明示拒绝，
+   *    字体混淆（encryption.xml 只列字体文件）不影响正文导入。
+   * ================================================================ */
+
+  function epubZipEntries(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocd = -1;
+    const minPos = Math.max(0, bytes.length - 22 - 65535);
+    for (let i = bytes.length - 22; i >= minPos; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("不是有效的 EPUB 文件（找不到 ZIP 中央目录）");
+    const count = view.getUint16(eocd + 10, true);
+    if (count > 10000) throw new Error("EPUB 条目过多，已拒绝导入");
+    let pos = view.getUint32(eocd + 16, true);
+    const entries = new Map();
+    for (let n = 0; n < count; n++) {
+      if (pos + 46 > bytes.length || view.getUint32(pos, true) !== 0x02014b50) {
+        throw new Error("EPUB 中央目录损坏");
+      }
+      const method = view.getUint16(pos + 10, true);
+      const compressedSize = view.getUint32(pos + 20, true);
+      const uncompressedSize = view.getUint32(pos + 24, true);
+      const nameLen = view.getUint16(pos + 28, true);
+      const extraLen = view.getUint16(pos + 30, true);
+      const commentLen = view.getUint16(pos + 32, true);
+      const localOffset = view.getUint32(pos + 42, true);
+      const name = decodeTextBytes(bytes.subarray(pos + 46, pos + 46 + nameLen))
+        .replace(/\\/g, "/").replace(/^\.\//, "");
+      if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
+        throw new Error("EPUB 条目头损坏：" + name);
+      }
+      const dataStart = localOffset + 30 +
+        view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true);
+      if (!entries.has(name)) {
+        entries.set(name, {
+          name, method, uncompressedSize,
+          compressed: bytes.subarray(dataStart, dataStart + compressedSize)
+        });
+      }
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  }
+
+  function epubInflate(bytes) {
+    if (typeof require === "function") {
+      try {
+        const zlib = require("zlib");
+        if (zlib && typeof zlib.inflateRawSync === "function") {
+          return Promise.resolve(new Uint8Array(zlib.inflateRawSync(bytes)));
+        }
+      } catch (e) { /* 落到浏览器路径 */ }
+    }
+    if (typeof DecompressionStream !== "undefined" &&
+        typeof Blob !== "undefined" && typeof Response !== "undefined") {
+      const stream = new Blob([bytes]).stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      return new Response(stream).arrayBuffer().then(buf => new Uint8Array(buf));
+    }
+    return Promise.reject(new Error("当前环境不支持 EPUB 解压（需要 DecompressionStream）"));
+  }
+
+  // 单条目解压上限 32MB，防 zip 炸弹把页面撑爆；正常章节 XHTML 远小于此。
+  async function epubEntryText(entry) {
+    if (!entry) return null;
+    if (entry.uncompressedSize > 32 * 1024 * 1024) {
+      throw new Error("EPUB 里有条目过大（" + entry.name + "），已拒绝导入");
+    }
+    let data;
+    if (entry.method === 0) data = entry.compressed;
+    else if (entry.method === 8) data = await epubInflate(entry.compressed);
+    else throw new Error("EPUB 用了不支持的压缩方式：" + entry.method);
+    if (data.length > 32 * 1024 * 1024) throw new Error("EPUB 条目解压后过大，已拒绝导入");
+    return decodeTextBytes(data);
+  }
+
+  function epubAttr(tagText, name) {
+    const m = new RegExp("\\b" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", "i").exec(tagText);
+    return m ? decodeHtmlEntities(m[1] != null ? m[1] : m[2]) : "";
+  }
+
+  function epubResolveHref(opfDir, href) {
+    let h = toStr(href).split("#")[0].trim();
+    try { h = decodeURIComponent(h); } catch (e) { /* 坏百分号编码按原文 */ }
+    const parts = (opfDir ? opfDir.split("/") : []).concat(h.split("/"));
+    const out = [];
+    for (const part of parts) {
+      if (!part || part === ".") continue;
+      if (part === "..") out.pop();
+      else out.push(part);
+    }
+    return out.join("/");
+  }
+
+  function epubDocToText(xhtml) {
+    let html = normalizeNewlines(xhtml);
+    const headTitleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title\s*>/i);
+    const headTitle = headTitleMatch
+      ? decodeHtmlEntities(stripTags(headTitleMatch[1])).replace(/\s+/g, " ").trim() : "";
+    const isPart = /epub:type\s*=\s*(?:"[^"]*\bpart\b[^"]*"|'[^']*\bpart\b[^']*')/i.test(html);
+    const isCover = /epub:type\s*=\s*(?:"[^"]*\bcover\b[^"]*"|'[^']*\bcover\b[^']*')/i.test(html);
+    const isTitlePage = /epub:type\s*=\s*(?:"[^"]*\btitlepage\b[^"]*"|'[^']*\btitlepage\b[^']*')/i.test(html);
+    const isToc = /<nav\b[^>]*epub:type\s*=\s*(?:"[^"]*\btoc\b[^"]*"|'[^']*\btoc\b[^']*')/i.test(html);
+    html = html.replace(/<!--[\s\S]*?-->/g, "");
+    html = html.replace(/<\?[\s\S]*?\?>/g, "");
+    html = html.replace(/<(script|style|noscript|iframe|svg|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+    let heading = "";
+    html = html.replace(/<h[123]\b[^>]*>([\s\S]*?)<\/h[123]\s*>/i, (whole, inner) => {
+      heading = decodeHtmlEntities(stripTags(inner)).replace(/\s+/g, " ").trim();
+      return "\n\n";
+    });
+    html = html.replace(/<br\s*\/?>/gi, "\n");
+    html = html.replace(/<\/(p|div|li|blockquote|h[1-6]|tr|section|article)\s*>/gi, "\n\n");
+    const text = decodeHtmlEntities(stripTags(html))
+      .split("\n").map(line => line.replace(/[ \t　]+/g, " ").trim()).join("\n")
+      .replace(/\n{3,}/g, "\n\n").trim();
+    return { heading, headTitle, text, isPart, isCover, isTitlePage, isToc };
+  }
+
+  async function parseEpub(input, fallbackTitle) {
+    let bytes;
+    if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(input)) {
+      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    } else if (Object.prototype.toString.call(input) === "[object ArrayBuffer]") {
+      bytes = new Uint8Array(input);
+    } else {
+      throw new TypeError("parseEpub 需要 ArrayBuffer 或 Uint8Array");
+    }
+    const entries = epubZipEntries(bytes);
+
+    const encryption = await epubEntryText(entries.get("META-INF/encryption.xml"));
+    if (encryption) {
+      const uris = Array.from(encryption.matchAll(/CipherReference[^>]*URI\s*=\s*(?:"([^"]*)"|'([^']*)')/gi))
+        .map(m => m[1] != null ? m[1] : m[2]);
+      const contentEncrypted = uris.some(uri => !/\.(ttf|otf|woff2?|eot)$/i.test(uri));
+      if (contentEncrypted || (!uris.length && /EncryptedData/i.test(encryption))) {
+        throw new Error("这本 EPUB 带 DRM 加密，无法导入；请换无加密的 EPUB，或先转成 TXT 再导入");
+      }
+    }
+
+    const container = await epubEntryText(entries.get("META-INF/container.xml"));
+    if (!container) throw new Error("EPUB 缺少 META-INF/container.xml，不是有效的 EPUB");
+    const rootfile = container.match(/<rootfile\b[^>]*>/i);
+    const opfPath = rootfile ? epubResolveHref("", epubAttr(rootfile[0], "full-path")) : "";
+    const opf = opfPath ? await epubEntryText(entries.get(opfPath)) : null;
+    if (!opf) throw new Error("EPUB 里找不到 OPF 包文件，不是有效的 EPUB");
+    const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/")) : "";
+
+    const dcText = (tag) => {
+      const m = opf.match(new RegExp("<dc:" + tag + "\\b[^>]*>([\\s\\S]*?)<\\/dc:" + tag + "\\s*>", "i"));
+      return m ? decodeHtmlEntities(stripTags(m[1])).replace(/\s+/g, " ").trim() : "";
+    };
+    const subjects = Array.from(opf.matchAll(/<dc:subject\b[^>]*>([\s\S]*?)<\/dc:subject\s*>/gi))
+      .map(m => decodeHtmlEntities(stripTags(m[1])).replace(/\s+/g, " ").trim()).filter(Boolean);
+    const title = dcText("title") || toStr(fallbackTitle).trim() || "导入的作品";
+
+    const manifest = new Map();
+    for (const m of opf.matchAll(/<item\b[^>]*>/gi)) {
+      const id = epubAttr(m[0], "id");
+      if (id) manifest.set(id, {
+        href: epubAttr(m[0], "href"),
+        mediaType: epubAttr(m[0], "media-type").toLowerCase(),
+        properties: epubAttr(m[0], "properties").toLowerCase()
+      });
+    }
+    const spineIds = Array.from(opf.matchAll(/<itemref\b[^>]*>/gi))
+      .filter(m => epubAttr(m[0], "linear").toLowerCase() !== "no")
+      .map(m => epubAttr(m[0], "idref")).filter(Boolean);
+    if (!spineIds.length) throw new Error("EPUB 的阅读顺序（spine）为空，找不到正文章节");
+
+    const volumes = [];
+    const chapters = [];
+    let currentVolumeId = null;
+    for (const idref of spineIds) {
+      const item = manifest.get(idref);
+      if (!item || !item.href) continue;
+      if (item.mediaType && !/xhtml|html/.test(item.mediaType)) continue;
+      if (/\bnav\b/.test(item.properties)) continue;
+      const entryPath = epubResolveHref(opfDir, item.href);
+      const xhtml = await epubEntryText(entries.get(entryPath));
+      if (xhtml == null) continue;
+      const doc = epubDocToText(xhtml);
+      const base = entryPath.split("/").pop().toLowerCase();
+      if (doc.isCover || doc.isTitlePage || doc.isToc) continue;
+      if (/^(cover|frontcover|title|titlepage)\.(x?html?)$/.test(base)) continue;
+      if (doc.isPart || (isVolumeTitle(doc.heading) && !doc.text)) {
+        const volume = { id: "volume-" + (volumes.length + 1), title: doc.heading || ("第" + (volumes.length + 1) + "卷") };
+        if (doc.text) volume.intro = doc.text;
+        volumes.push(volume);
+        currentVolumeId = volume.id;
+        continue;
+      }
+      if (!doc.heading && !doc.text) continue;
+      const chapter = {
+        title: doc.heading || (doc.headTitle && doc.headTitle !== title ? doc.headTitle : "") ||
+          ("第" + (chapters.length + 1) + "章"),
+        content: doc.text
+      };
+      if (currentVolumeId) chapter.volumeId = currentVolumeId;
+      chapters.push(chapter);
+    }
+    if (!chapters.length) throw new Error("EPUB 里没找到正文章节，无法导入");
+    return {
+      title,
+      author: dcText("creator"),
+      genre: subjects[0] || "",
+      tags: subjects.slice(1),
+      intro: dcText("description"),
+      volumes,
+      chapters
+    };
+  }
+
   return {
     parseMarkdownNovel,
     parseHtmlNovel,
+    parseEpub,
     detectEncodingHint,
     decodeTextBytes,
     mergeImportedChapters,

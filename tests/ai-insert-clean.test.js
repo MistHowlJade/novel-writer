@@ -53,6 +53,6 @@ test("app 接线：插入走净化，失败/引导文本标记后拒绝插入与
   assert.match(appSrc, /#aiResult"\)\.addEventListener\("input"/);
 });
 
-test("离线缓存版本升至 v55", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v55";/);
+test("离线缓存版本升至 v60", () => {
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v62";/);
 });
