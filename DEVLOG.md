@@ -3,6 +3,41 @@
 用户指令：「今晚你就开发新功能和测试直到周限额100就停」
 规则：周限额约 97-98% 时收尾汇报；或次日 07:00 HKT 停下汇报。
 
+## 2027-01-01 每小时轮次 · 写支柱：重复 id 去重防误删两份（sw v68，含 v64–v67 一并发布）
+- 对齐：线上 sw v63，本地 v67（v64 创/v65 写/v66 传/v67 创积压未推）；上一轮创，本轮轮换写，做完合并 v68 一并推。
+- 审计：sanitizeNovels 只补缺失 id、不查重复；同步合并路径不走 sanitizeNovels。重复作品/章节 id 时按 id 查找只命中首个（第二章打不开、编辑落到第一章），回收站彻底删除/删书/删设定卡按 id filter 会把同 id 两份一起删。数据健康能报告重复 id，但要用户手动跑修复，修复前写作已受影响。
+- 实现：chapter-tools 新增纯函数 dedupeNovelIds（首个保留原 id、后续重复/缺失重生成，作品/章节 id 全书架唯一、设定卡/分卷书内唯一，数字与字符串 id 按字符串等值判重，工厂返回占用 id 时计数后缀兜底，不改入参）；app 接线 sanitizeNovels 出口与同步合并写回后两处。引用（lastChapterId/书签/待办）本指向首个，行为不变。本地数据结构不变。
+- 门禁：tests/writing-duplicate-ids.test.js 7 项先全红后绿；sw 版本断言 v67→v68 二十余处；全量串行 1378/1378（并行跑 health 性能用例负载抖动 1 次）；jsdom 真实加载走种子两本同 id 书+书内两章同 id→书架两本都在→打开点第二章真打开第二章→删第二章第一章还在→逐本删测试书删一本另一本还在，零页面错误（verify-duplicate-ids-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「传」支柱。
+
+## 2027-01-01 每小时轮次 · 创支柱：章节计划生成期间手改不被覆盖（sw v67，含 v64–v66 一并发布）
+- 对齐：线上 sw v63，本地 v66（v64 创/v65 写/v66 传积压未推）；上一轮传，本轮轮换创，做完合并 v67 一并推。
+- 审计：runPlanAi 成功返回无条件覆盖 planPaste 与预览 items。生成最长等 3 分钟，等待期间粘贴外部计划、解析后手改标题/章纲/目标字数/勾选都会被迟到结果静默冲掉；切书丢弃也无提示。AI 助手结果框 v64 已防覆盖，唯独章节计划没有。
+- 实现：plan-tools 新增纯函数 planDraftChangedDuringGeneration（快照 {pasteText, items} 指纹比对，目标字数数值等值、草稿已清空不拦截、畸形按空草稿）；app runPlanAi 生成前快照草稿，返回时改动过则弹窗选「保留我的修改」（重开计划弹窗、草稿完好）或「用新生成替换」，未改动旧行为直接填入；切书丢弃 toast 明示书名。本地数据结构不变。
+- 门禁：tests/ai-plan-preserve.test.js 6 项先全红后绿；sw 版本断言 v66→v67 二十余处；全量 1371/1371；jsdom 真实加载走打开测试书→章节计划→假接口延迟生成→等待期间粘贴解析并改名→返回弹选择→保留我的修改（粘贴与改名完好）→再次生成不改动直接填入→删测试书，零页面错误（verify-ai-plan-preserve-jsdom.mjs）。真浏览器线上复测与真实免费 Key 待推送后。
+- 下一轮轮换「写」支柱。
+
+## 2027-01-01 每小时轮次 · 传支柱：DOCX 导入带回作者/简介/类型/标签（sw v66，含 v64/v65 一并发布）
+- 对齐：线上 sw v63，本地 v65（v64 创/v65 写积压未推，推送多次被服务重启打断）；上一轮写，本轮轮换传，做完合并 v66 一并推。
+- 审计：v51 起 DOCX 导出把作者/简介/类型/标签写进 docProps/core.xml，但 parseDocx 只读 word/document.xml，正文书名后的简介段落（preamble）也被丢弃——自己导出的 DOCX 导回来署名/简介/类型/标签全丢。EPUB（v60）与 Markdown（v63）导入都已带元数据，唯独 DOCX 没有。
+- 实现：docx.js 新增 parseCoreProps（dc:creator=作者、dc:description=简介、首个 dc:subject=类型、cp:keywords 按 ;；,，、 拆标签并剔除与类型重复项、多余 subject 并入标签、CDATA/实体解码、标签封顶 20）；paragraphsToNovel 前置段落作 intro（无书名样式时第一段书名、其余简介；无章节时仍合成正文章不冒充简介）；parseDocx 读 core.xml 合并（正文无书名用 core 书名、core 简介优先、只有 lastModifiedBy 不冒充作者、坏 core 不阻断导入）。createImportedNovel 本就接 author/genre/tags/intro，app 无需改。本地数据结构不变。
+- 门禁：tests/import-docx-metadata.test.js 6 项先全红后绿；sw 版本断言 v65→v66 二十处；全量 1365/1365；jsdom 真实加载走空书架→导入菜单选自导出带署名 DOCX→自动打开、落盘 author/intro/genre/tags 齐、编辑器显示第一章→删测试书，零页面错误（verify-import-docx-metadata-jsdom.mjs，jsdom 重装 /tmp/mojian-jsdom）。真浏览器线上复测待推送后。
+- 下一轮轮换「创」支柱。
+
+## 2027-01-01 每小时轮次 · 写支柱：删除当前章落到相邻章（sw v65，含 v64 一并发布）
+- 对齐：线上 sw v63，本地 v64（上轮创支柱因 health 性能用例高负载抖动未推，本轮单跑 health 20/20 已恢复）；上一轮创，本轮轮换写，做完合并 v65 一并推。
+- 审计：单章删除当前章（bindChapterList 删除回调）与批量删除含当前章（applyBatchResult）都把 activeChapterId 设为 remaining/live[0]，即全书第一章。写到第 50 章删本章被甩回第 1 章，位置全丢。合并路径已有 mergedId 口径不受影响。
+- 实现：chapter-tools 新增纯函数 chapterAfterRemoval（删除前/后未删章 id 序列+当前章 id：当前章存活原地不动、被删落下一存活章、无下一章落上一存活章、全删光返回 null，id 字符串等值、返回存活序列原值）；app 新增 pickChapterAfterRemoval（模块缺失回退旧口径），单章删除与 applyBatchResult 写回前先记删除前序列再按相邻口径选章，删光补空章逻辑不变。本地数据结构不变。
+- 门禁：tests/writing-delete-neighbor.test.js 7 项先全红后绿；sw 版本断言 v64→v65 十九处；全量串行 1359/1359（health 性能用例本轮通过）；jsdom 真实加载走种子四章书→打开停第三章→删第三章落第四章→删第四章（末章）落第二章→删非当前第一章仍停第二章→删测试书，零页面错误（verify-delete-neighbor-jsdom.mjs）。真浏览器线上复测待推送后。
+- 下一轮轮换「传」支柱。
+
+## 2026-12-31 每小时轮次 · 创支柱：重新生成失败不冲掉上一次好结果（sw v64）
+- 对齐：线上 sw v63 = 本地 v63；上一轮传，本轮轮换创。
+- 审计：runAi 失败/未配置都 setAiResult 把失败说明/引导文字写进结果框并覆盖按书暂存。结果框已有可用结果（上次生成未插入、粘贴、手改）时再点生成失败，上一次好结果静默丢失无法恢复；章节计划失败不覆盖粘贴文本、AI 搭档失败保留用户消息，唯独 AI 助手结果框无保护。
+- 实现：ai-tools 新增纯函数 aiPreserveResultOnFailure（previous kind=ok 且非空才保留、原文逐字不 trim，失败/引导旧条目与畸形输入按旧行为替换）；app 新增 applyAiFailureResult（以最新暂存为准、生成等待期间手改同样保留）+ 结果框上方状态行 #aiResultStatus 明示失败原因与「上一次结果已保留」（toast 装不下人话报错），切书/手改/生成成功清状态行、切书后失败不串状态。本地数据结构不变。
+- 门禁：tests/ai-result-preserve.test.js 6 项先全红后绿；ai-insert-clean 旧接线断言更新为新语义、integration-v43 版本断言 v63→v64、sw 版本断言十七处；全量串行 1351/1352，唯一红为 health-tools nearDuplicateParagraphs 性能用例（阈值 5s、机器 load 6.8 下 5.7–12s，health-tools 本轮未动，属负载抖动，待低负载复跑确认）；jsdom 真实加载走打开测试书→粘贴好结果→未配置生成保留+状态行→设置填假接口 stub fetch 401 生成失败保留+状态行→清空结果框后失败说明进框（旧行为）→删测试书，零页面错误（verify-ai-result-preserve-jsdom.mjs）。真浏览器线上复测与真实免费 Key 待推送后。
+- 下一轮轮换「写」支柱。
+
 ## 2026-12-31 每小时轮次 · 传支柱：Markdown 导出带署名/类型/标签（sw v63，含 v56–v62 一并发布）
 - 对齐：线上 sw v55，本地 v62（v56 写/v57 传/v58 创/v59 写/v60 传/v61 创/v62 写积压未推）；上一轮写，本轮轮换传，做完合并 v63 一并推。
 - 审计：EPUB/DOCX v51 已带元数据，Markdown 没有。平铺 novelToText(md) 只写书名+简介+章节；带分卷 exportWithVolumes(md) 只写「作者：X」一行，parseMarkdownNovel 导回时混进简介、author 为空，genre/tags 两处全丢。导入层本就支持 front matter，导出却不写。

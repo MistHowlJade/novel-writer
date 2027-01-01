@@ -88,5 +88,5 @@ test("styles：确认弹窗 primary+danger 是红底白字且对比度达标，�
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v68";/);
 });

@@ -123,5 +123,5 @@ test("作品表单可填作者、EPUB 导出传封面（app 接线）", () => {
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v68";/);
 });

@@ -132,5 +132,5 @@ test("设定卡增删改后刷新「本章提及」区（renderNotes 末尾调�
 
 test("离线缓存版本升至 v60", () => {
   const sw = fs.readFileSync(path.join(DIR, "sw.js"), "utf8");
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v68";/);
 });

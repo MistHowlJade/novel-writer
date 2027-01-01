@@ -56,5 +56,5 @@ test("app 接线：生成时快照选区、替换前核对、原选区变化先�
 });
 
 test("离线缓存版本升至 v61", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v68";/);
 });

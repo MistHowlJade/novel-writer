@@ -21,6 +21,7 @@
 * duplicateNovelData(novel, idFactory?, opts?) 整书复制：深拷贝 + 全部 id 重生成 + 标题加「副本」
 * shelfFilterSort(novels, opts?) 书架筛选排序，返回带 words/chapterCount 的浅拷贝数组
 * deadlinePlan(novel, todayKey?, opts?) 截稿日计划（剩余天数 / 每天至少字数 / 状态文案）
+* chapterAfterRemoval(beforeIds, afterIds, activeId) 删章后落点：下一章优先、无则上一章
 * wordCount(text) / novelWordCount(novel) / isSpecialChapterTitle(title) 辅助
 */
 (function (root, factory) {
@@ -755,9 +756,102 @@
     };
   }
 
+  /* ================================================================
+  * 删除当前章后的落点：下一章优先，没有下一章落上一章。
+  * 此前单章/批量删除当前章一律跳回全书第一章，写到后面删一章位置全丢。
+  * beforeIds/afterIds 为删除前/后的未删章 id 序列（书序）；当前章未被删
+  * 原地不动；连续删多章含当前章时落删除组之后第一章存活章；全删光或
+  * 无存活章返回 null（调用方走 ensureLiveChapter 补空章）。id 按字符串
+  * 等值比较，返回 afterIds 里的原值。
+  * ================================================================ */
+
+  function chapterAfterRemoval(beforeIds, afterIds, activeId) {
+    const after = Array.isArray(afterIds) ? afterIds : [];
+    if (!after.length) return null;
+    const surviving = new Map(after.map(id => [String(id), id]));
+    if (activeId != null && surviving.has(String(activeId))) {
+      return surviving.get(String(activeId));
+    }
+    const before = Array.isArray(beforeIds) ? beforeIds : [];
+    const at = before.findIndex(id => String(id) === String(activeId));
+    if (at < 0) return after[0];
+    for (let i = at + 1; i < before.length; i++) {
+      if (surviving.has(String(before[i]))) return surviving.get(String(before[i]));
+    }
+    for (let i = at - 1; i >= 0; i--) {
+      if (surviving.has(String(before[i]))) return surviving.get(String(before[i]));
+    }
+    return after[0];
+  }
+
+  /* ================================================================
+  * 重复 id 去重：首个出现保留原 id，后续重复/缺失重新生成。
+  * 此前加载清洗只补缺失 id、不查重复：同步包/旧数据混入重复作品或
+  * 章节 id 时，按 id 查找只命中首个（第二章永远打不开），回收站彻底
+  * 删除与删书按 id 过滤会把两份一起删掉。引用（lastChapterId/书签/
+  * 待办 chapterId）本就指向首个，故首个保留、引用行为不变。
+  * 作品 id 与章节 id 全书架唯一（chapterById 跨书查找）；设定卡与
+  * 分卷在书内唯一。id 按字符串等值判重（数字 1 与 "1" 在 DOM
+  * dataset 里同形）。不改入参：只复制 id 变化的条目与所属作品。
+  * ================================================================ */
+
+  function dedupeNovelIds(novels, idFactory) {
+    if (!Array.isArray(novels)) return [];
+    const makeId = typeof idFactory === "function" ? idFactory : null;
+    let counter = 0;
+    const freshId = seen => {
+      let candidate = makeId ? makeId() : null;
+      // 工厂缺失或返回已占用/空 id 时用计数后缀兜底，绝不死循环
+      while (candidate == null || candidate === "" || seen.has(String(candidate))) {
+        counter += 1;
+        candidate = (candidate == null || candidate === "" ? "id" : String(candidate)) + "-" + counter;
+      }
+      return candidate;
+    };
+    const claim = (item, seen) => {
+      const id = item && typeof item === "object" ? item.id : null;
+      if (id != null && id !== "" && !seen.has(String(id))) {
+        seen.add(String(id));
+        return item;
+      }
+      const next = freshId(seen);
+      seen.add(String(next));
+      return { ...item, id: next };
+    };
+    const novelIds = new Set();
+    const chapterIds = new Set();
+    return novels.map(novel => {
+      if (!novel || typeof novel !== "object" || Array.isArray(novel)) return novel;
+      let out = claim(novel, novelIds);
+      const dedupeList = (list, seen) => {
+        if (!Array.isArray(list)) return list;
+        let changed = false;
+        const next = list.map(item => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+          const claimed = claim(item, seen);
+          if (claimed !== item) changed = true;
+          return claimed;
+        });
+        return changed ? next : list;
+      };
+      const chapters = dedupeList(novel.chapters, chapterIds);
+      const notes = dedupeList(novel.notes, new Set());
+      const volumes = dedupeList(novel.volumes, new Set());
+      if (chapters !== novel.chapters || notes !== novel.notes || volumes !== novel.volumes) {
+        out = { ...out };
+        if (chapters !== novel.chapters) out.chapters = chapters;
+        if (notes !== novel.notes) out.notes = notes;
+        if (volumes !== novel.volumes) out.volumes = volumes;
+      }
+      return out;
+    });
+  }
+
   return {
     toChineseNumber,
     parseChineseNumber,
+    chapterAfterRemoval,
+    dedupeNovelIds,
     isSpecialChapterTitle,
     chapterSubtitle,
     renumberChapters,

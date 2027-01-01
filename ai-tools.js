@@ -772,6 +772,23 @@
     return body.slice(start, end) === text ? "original" : "changed";
   }
 
+  /* 重新生成失败/未配置时结果框的去留：框里已有可用结果（上次
+     生成、粘贴或手改，kind 为 ok 且非空）时，失败说明/引导文字
+     不得覆盖它——上一次好结果还没插入正文就被报错冲掉且无法
+     恢复。此时 preserved=true，调用方保留原文、把失败原因改走
+     状态行明示；框为空或本就是失败/引导文字时 preserved=false，
+     按旧行为显示新说明。previous 原文逐字保留，不 trim。 */
+  function aiPreserveResultOnFailure(previous, failureText, failureKind) {
+    const kind = failureKind === "guide" ? "guide" : "error";
+    const text = typeof failureText === "string" ? failureText : "";
+    if (previous && typeof previous === "object"
+      && previous.kind === "ok"
+      && typeof previous.text === "string" && previous.text.trim()) {
+      return { text: previous.text, kind: "ok", preserved: true };
+    }
+    return { text, kind, preserved: false };
+  }
+
   /* ================================================================
    * 5. 文风指纹
    *
@@ -1204,6 +1221,7 @@
     cleanAiInsertText,
     aiOriginCheck,
     aiReplaceTarget,
+    aiPreserveResultOnFailure,
     styleFingerprint,
     buildStylePrompt,
     AI_PROVIDER_PRESETS,

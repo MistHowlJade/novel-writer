@@ -50,5 +50,5 @@ test("恢复 JSON 备份时明示回收站章数，恢复保留 trashed 标记",
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v68";/);
 });

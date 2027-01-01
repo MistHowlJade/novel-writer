@@ -67,5 +67,5 @@ test("app：加载清洗/导入/同步/渲染/新增快照统一走 normalizeSna
 });
 
 test("离线缓存版本升至 v63", () => {
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v68";/);
 });

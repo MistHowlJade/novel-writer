@@ -3,10 +3,13 @@
  *
  * 浏览器：挂到 window.MojianDocx；Node：module.exports。
  *   buildDocx(novel)            -> Uint8Array（同步，ZIP store 无压缩）
- *   parseDocx(arrayBuffer)      -> Promise<{ title, volumes: [{ id, title, intro }],
+ *   parseDocx(arrayBuffer)      -> Promise<{ title, intro?, author?, genre?, tags?,
+ *                                  volumes: [{ id, title, intro }],
  *                                  chapters: [{ title, content, volumeId? }] }>
  *                                  （volumes/volumeId 为兼容新增：无卷时 volumes=[]、
- *                                  章不带 volumeId，旧调用只读 title/chapters 不受影响）
+ *                                  章不带 volumeId，旧调用只读 title/chapters 不受影响；
+ *                                  作者/简介/类型/标签读 docProps/core.xml，
+ *                                  无 core 简介时标题后的前置段落作简介）
  *                                  支持 store / deflate 两种 ZIP 条目压缩方式。
  *
  * novel 结构：{ title, intro, author?, genre?, tags?, createdAt?, updatedAt?,
@@ -713,13 +716,21 @@
         chapters = [{ title: '正文', parts: [last.intro], volumeId: last.id }];
         last.intro = '';
       }
-    } else if (!seenTitle && preamble.length > 0) {
-      // 无 Title/Heading1 时，第一章前的第一段作为书名，其余（简介）不保留
-      title = preamble[0].trim();
     }
-    // 有书名时 preamble 视为简介，导入结果不含 intro 字段，故不保留
+    // 第一章/第一卷之前的前置段落是简介（本软件导出正是书名后接简介段）：
+    // 此前整段丢弃，导回的书简介为空。无书名样式时第一段作书名、其余作简介；
+    // 无章节时前置段落已合成正文章，不再冒充简介。
+    var intro = '';
+    if (chapters.length > 0 && preamble.length > 0) {
+      if (!seenTitle) {
+        title = preamble[0].trim();
+        intro = preamble.slice(1).join('\n\n').trim();
+      } else {
+        intro = preamble.join('\n\n').trim();
+      }
+    }
 
-    return {
+    var result = {
       title: title,
       volumes: volumes,
       chapters: chapters.map(function (ch) {
@@ -728,6 +739,58 @@
         return chapter;
       })
     };
+    if (intro) result.intro = intro;
+    return result;
+  }
+
+  /* ---------------- docProps/core.xml 元数据 ----------------
+   * 导出把作者/简介/类型/标签写进 core.xml，导入必须读回来，否则
+   * 自己导出的 DOCX 导回丢署名。口径：dc:creator=作者（只有
+   * cp:lastModifiedBy 是最后修改人，不冒充作者）、dc:description=简介、
+   * 第一个 dc:subject=类型、cp:keywords 按 ;；,，、 拆标签并剔除与
+   * 类型重复的一项（导出时 keywords 本就含类型）、多余 subject 并入标签。
+   * 坏 core / 缺字段一律按无元数据处理，绝不阻断正文导入。 */
+  function coreTagTexts(xml, localName) {
+    var texts = [];
+    var re = new RegExp(
+      '<(?:[A-Za-z0-9_-]+:)?' + localName + '(?:\\s[^>]*)?>([\\s\\S]*?)' +
+      '</(?:[A-Za-z0-9_-]+:)?' + localName + '>', 'g');
+    var match;
+    while ((match = re.exec(xml)) !== null) {
+      var raw = match[1];
+      var cdata = /^<!\[CDATA\[([\s\S]*)\]\]>$/.exec(raw.trim());
+      var text = cdata ? cdata[1] : unescapeXml(raw.replace(/<[^>]*>/g, ''));
+      text = text.trim();
+      if (text) texts.push(text);
+    }
+    return texts;
+  }
+
+  function parseCoreProps(xml) {
+    var meta = {};
+    if (!xml || typeof xml !== 'string') return meta;
+    var titles = coreTagTexts(xml, 'title');
+    if (titles.length) meta.title = titles[0];
+    var creators = coreTagTexts(xml, 'creator');
+    if (creators.length) meta.author = creators[0];
+    var descriptions = coreTagTexts(xml, 'description');
+    if (descriptions.length) meta.intro = descriptions[0];
+    var subjects = coreTagTexts(xml, 'subject');
+    if (subjects.length) meta.genre = subjects[0];
+    var tags = [];
+    var seen = Object.create(null);
+    function addTag(tag) {
+      var t = String(tag || '').trim();
+      if (!t || t === meta.genre || seen[t] || tags.length >= 20) return;
+      seen[t] = true;
+      tags.push(t);
+    }
+    coreTagTexts(xml, 'keywords').forEach(function (keywords) {
+      keywords.split(/[;；,，、\n]+/).forEach(addTag);
+    });
+    subjects.slice(1).forEach(addTag);
+    if (tags.length) meta.tags = tags;
+    return meta;
   }
 
   function parseDocx(input) {
@@ -745,10 +808,12 @@
     }
     var docEntry = null;
     var stylesEntry = null;
+    var coreEntry = null;
     for (var i = 0; i < entries.length; i++) {
       var name = entries[i].name.replace(/^\.?\//, '');
       if (name === 'word/document.xml') docEntry = entries[i];
       else if (name === 'word/styles.xml') stylesEntry = entries[i];
+      else if (name === 'docProps/core.xml') coreEntry = entries[i];
     }
     if (!docEntry) {
       return Promise.reject(new Error('DOCX 中缺少 word/document.xml'));
@@ -756,12 +821,25 @@
     var stylesPromise = stylesEntry
       ? extractEntry(stylesEntry).then(utf8Decode, function () { return ''; })
       : Promise.resolve('');
-    return Promise.all([extractEntry(docEntry), stylesPromise])
+    // core 元数据读不到/坏掉只按无元数据处理，不阻断正文导入
+    var corePromise = coreEntry
+      ? extractEntry(coreEntry).then(utf8Decode, function () { return ''; })
+      : Promise.resolve('');
+    return Promise.all([extractEntry(docEntry), stylesPromise, corePromise])
       .then(function (results) {
-        return paragraphsToNovel(
+        var parsed = paragraphsToNovel(
           parseParagraphs(utf8Decode(results[0])),
           parseStyleMap(results[1])
         );
+        var meta = parseCoreProps(results[2]);
+        if (!parsed.title && meta.title) parsed.title = meta.title;
+        if (meta.author) parsed.author = meta.author;
+        // core 简介为准（导出时与正文前置段落同源）；无 core 简介时
+        // 保留 paragraphsToNovel 从前置段落还原的简介。
+        if (meta.intro) parsed.intro = meta.intro;
+        if (meta.genre) parsed.genre = meta.genre;
+        if (meta.tags && meta.tags.length) parsed.tags = meta.tags;
+        return parsed;
       });
   }
 

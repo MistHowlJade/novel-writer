@@ -950,6 +950,33 @@ return parts.join("\n\n");
     return base ? base + "\n\n" + block : block;
   }
 
+  /* ================================================================
+   * 7. planDraftChangedDuringGeneration：生成等待期间草稿是否被改
+   *
+   * AI 生成最长等 3 分钟，等待期间作者可能粘贴外部计划、解析后
+   * 手改标题/章纲/目标字数/勾选。生成开始时快照草稿
+   * {pasteText, items}，返回时与当前草稿比对：改动过且当前仍有
+   * 内容（粘贴文本非空或有预览项）返回 true，调用方必须先让作者
+   * 选择，禁止静默覆盖；未改动、或草稿已被清空（已建章/主动
+   * 清除）返回 false，按旧行为直接填入新生成。目标字数按数值
+   * 等值比较（3000 与 "3000" 不算改动），畸形输入按空草稿处理。
+   * ================================================================ */
+  function planDraftFingerprint(draft) {
+    const d = isObject(draft) ? draft : {};
+    const items = asArray(d.items).filter(isObject).map((it) => [
+      asText(it.title), asText(it.outline),
+      toPositiveInt(it.targetWords) || 0, it.selected === false ? 0 : 1,
+    ]);
+    return JSON.stringify([asText(d.pasteText), items]);
+  }
+  function planDraftChangedDuringGeneration(before, current) {
+    const cur = isObject(current) ? current : {};
+    const hasContent = asText(cur.pasteText).trim() !== ""
+      || asArray(cur.items).some(isObject);
+    if (!hasContent) return false;
+    return planDraftFingerprint(before) !== planDraftFingerprint(current);
+  }
+
   return {
     buildChapterPlanPrompt,
     parseChapterPlan,
@@ -957,6 +984,7 @@ return parts.join("\n\n");
     allocateWords,
     validatePlan,
     mergePlanIntoOutline,
+    planDraftChangedDuringGeneration,
     // 小工具（供调用方复用，口径与 outline-tools 一致）
     cnToNumber,
     numberToChinese,

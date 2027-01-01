@@ -53,5 +53,5 @@ test("app download() 只对 .txt 字符串应用编码处理", () => {
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(swSrc, /const CACHE = "mojian-novel-writer-v68";/);
 });

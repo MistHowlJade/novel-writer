@@ -39,5 +39,5 @@ test("app：正文/章纲/摘要切章强制同步不回退", () => {
 });
 
 test("离线缓存版本升至 v60", () => {
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v68";/);
 });

@@ -75,5 +75,5 @@ test("无作者/类型/标签时 Markdown 与旧版逐字一致，TXT 不受影�
 });
 
 test("离线缓存升至 v63", () => {
-  assert.match(swSrc, /mojian-novel-writer-v63/);
+  assert.match(swSrc, /mojian-novel-writer-v68/);
 });

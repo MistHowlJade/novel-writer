@@ -64,7 +64,7 @@ test("SW 新版有更新提示、回前台查更新、刷新前先落盘", () =>
   assert.match(app, /reg\.update\(\)/);
   const prompt = app.slice(app.indexOf("const promptUpdate"), app.indexOf("if (reg.waiting"));
   assert.match(prompt, /saveState\(true\); location\.reload\(\)/);
-  assert.match(sw, /const CACHE = "mojian-novel-writer-v63";/);
+  assert.match(sw, /const CACHE = "mojian-novel-writer-v68";/);
 });
 
 test("切后台/关页 flush 防抖中的未保存修改", () => {
